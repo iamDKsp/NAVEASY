@@ -133,7 +133,7 @@ let cachedRemoteDisplays: RemoteDisplayInfo[] = [];
 const openWebAppWindows = new Map<string, BrowserWindow>();
 let cleanupListeners: Array<() => void> = [];
 
-const DEFAULT_REMOTE_RELAY_URL = 'https://relay-production-bb2f58fd.up.railway.app';
+const DEFAULT_REMOTE_RELAY_URL = 'https://relay-production-03c9d334.up.railway.app';
 
 const INITIAL_VIEWPORT_WAIT_MS = 3000;
 const SPLASH_WATCHDOG_MS = 5800;

@@ -507,7 +507,7 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
                     type="text"
                     value={relayUrl}
                     onChange={(e) => setRelayUrl(e.target.value)}
-                    placeholder="https://relay-production-bb2f58fd.up.railway.app"
+                    placeholder="https://relay-production-03c9d334.up.railway.app"
                     spellCheck={false}
                     className="w-full rounded-lg border border-line bg-canvas px-3 py-2 font-mono text-xs text-ink placeholder:text-ink-subtle focus:border-accent focus:outline-none"
                   />
@@ -635,7 +635,7 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
                       type="text"
                       value={targetRelayUrl}
                       onChange={(e) => setTargetRelayUrl(e.target.value)}
-                      placeholder="https://relay-production-bb2f58fd.up.railway.app"
+                      placeholder="https://relay-production-03c9d334.up.railway.app"
                       spellCheck={false}
                       required
                       className="w-full rounded-lg border border-line bg-canvas px-3 py-2 font-mono text-xs text-ink placeholder:text-ink-subtle focus:border-accent focus:outline-none"
