@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
-const MAX_PAYLOAD_BYTES = 512 * 1024; // 512 KB cap (ample for SDP/ICE, protects against OOM)
+const MAX_PAYLOAD_BYTES = 1024 * 1024; // 1 MB cap (SDP/ICE + WSS fallback frames, protects against OOM)
 
 /**
  * Computes the RFC 6455 Sec-WebSocket-Accept header value.

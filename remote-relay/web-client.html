@@ -310,7 +310,8 @@
         outline: none;
       }
 
-      video#remote-video {
+      video#remote-video,
+      canvas#remote-canvas {
         width: 100%;
         height: 100%;
         object-fit: contain;
@@ -318,6 +319,67 @@
         cursor: default;
         user-select: none;
         -webkit-user-drag: none;
+      }
+
+      canvas#remote-canvas {
+        display: none;
+      }
+
+      .transport-tag {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 9px;
+        font-weight: 700;
+        text-transform: uppercase;
+        padding: 1px 5px;
+        border-radius: 4px;
+        background: rgba(52, 211, 153, 0.14);
+        color: var(--ok);
+      }
+
+      .transport-tag.relay {
+        background: var(--accent-soft);
+        color: #93c5fd;
+      }
+
+      #stage-overlay {
+        position: absolute;
+        inset: 0;
+        display: none;
+        align-items: center;
+        justify-content: center;
+        background: rgba(0, 0, 0, 0.72);
+        pointer-events: none;
+        z-index: 10;
+        padding: 16px;
+      }
+
+      #stage-overlay.show {
+        display: flex;
+      }
+
+      .stage-overlay-card {
+        background: var(--bg-surface);
+        border: 1px solid var(--border-strong);
+        border-radius: 12px;
+        padding: 14px 18px;
+        text-align: center;
+        max-width: 360px;
+        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+      }
+
+      .stage-overlay-card strong {
+        display: block;
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--ink);
+      }
+
+      .stage-overlay-card span {
+        display: block;
+        margin-top: 6px;
+        font-size: 11px;
+        color: var(--ink-muted);
+        line-height: 1.4;
       }
 
       /* Mobile / Quick Text Input Bar */
@@ -393,8 +455,9 @@
       <div class="toolbar">
         <div class="toolbar-group">
           <span class="pill">
-            <span class="dot"></span>
+            <span class="dot" id="conn-dot"></span>
             <strong id="host-title">PC Remoto</strong>
+            <span class="transport-tag" id="transport-tag">P2P</span>
           </span>
           <select id="display-select" class="tb-select" title="Trocar monitor ou modo paralelo"></select>
           <button type="button" class="tb-btn" id="btn-refresh-displays" title="Atualizar monitores, abas e apps">↻</button>
@@ -422,6 +485,13 @@
 
       <div id="stage" class="stage" tabindex="0">
         <video id="remote-video" autoplay playsinline muted></video>
+        <canvas id="remote-canvas"></canvas>
+        <div id="stage-overlay">
+          <div class="stage-overlay-card">
+            <strong id="stage-overlay-title">Conectando vídeo (P2P)...</strong>
+            <span>Se a rede bloquear conexão direta, o modo Relay automático assume em alguns segundos.</span>
+          </div>
+        </div>
       </div>
 
       <div id="text-drawer">
@@ -452,10 +522,20 @@
         const parallelUrlInput = document.getElementById('parallel-url-input');
         const stageEl = document.getElementById('stage');
         const videoEl = document.getElementById('remote-video');
+        const canvasEl = document.getElementById('remote-canvas');
+        const canvasCtx = canvasEl.getContext('2d');
+        const stageOverlay = document.getElementById('stage-overlay');
+        const stageOverlayTitle = document.getElementById('stage-overlay-title');
+        const transportTag = document.getElementById('transport-tag');
         const textDrawer = document.getElementById('text-drawer');
         const remoteTextInput = document.getElementById('remote-text-input');
         let currentSourceId = '';
         let independentCursor = true;
+        let transportMode = 'webrtc'; // 'webrtc' | 'relay'
+        let hasFirstFrame = false;
+        let canvasDecoding = false;
+        let iceFallbackTimer = null;
+        let disconnectGraceTimer = null;
 
         function syncModeUi() {
           const isParallel = String(currentSourceId || '').startsWith('parallel:');
@@ -596,7 +676,71 @@
         let activeSessionId = null;
         let lastMoveTs = 0;
 
+        function setStageOverlay(visible, title) {
+          if (title) stageOverlayTitle.textContent = title;
+          stageOverlay.classList.toggle('show', Boolean(visible));
+        }
+
+        function setTransportMode(mode) {
+          transportMode = mode === 'relay' ? 'relay' : 'webrtc';
+          if (transportMode === 'relay') {
+            videoEl.style.display = 'none';
+            canvasEl.style.display = 'block';
+            transportTag.textContent = 'Relay';
+            transportTag.classList.add('relay');
+          } else {
+            canvasEl.style.display = 'none';
+            videoEl.style.display = 'block';
+            transportTag.textContent = 'P2P';
+            transportTag.classList.remove('relay');
+          }
+        }
+
+        function markFirstFrameReady() {
+          hasFirstFrame = true;
+          if (iceFallbackTimer) {
+            clearTimeout(iceFallbackTimer);
+            iceFallbackTimer = null;
+          }
+          setStageOverlay(false);
+        }
+
+        function applyControlMeta(data) {
+          if (!data || typeof data !== 'object') return;
+          if (data.type === 'transport-webrtc') {
+            if (videoEl.videoWidth > 0 && pc && pc.connectionState === 'connected') {
+              setTransportMode('webrtc');
+            }
+            return;
+          }
+          if (data.type === 'displays' && Array.isArray(data.displays)) {
+            displaySelect.innerHTML = '';
+            currentSourceId = data.activeSourceId || '';
+            if (typeof data.independentCursor === 'boolean') {
+              independentCursor = data.independentCursor;
+            }
+            data.displays.forEach((d, idx) => {
+              const opt = document.createElement('option');
+              opt.value = d.sourceId;
+              opt.textContent = d.name || `Monitor ${idx + 1}`;
+              if (d.sourceId === data.activeSourceId) {
+                opt.selected = true;
+                if (d.url) parallelUrlInput.value = d.url;
+              }
+              displaySelect.appendChild(opt);
+            });
+            syncModeUi();
+          } else if (data.type === 'cursor-mode' && typeof data.independent === 'boolean') {
+            independentCursor = data.independent;
+            syncModeUi();
+          } else if (data.type === 'parallel-meta' && typeof data.url === 'string') {
+            parallelUrlInput.value = data.url;
+          }
+        }
+
         function cleanupSession(returnToLogin = true, message = '') {
+          if (iceFallbackTimer) { clearTimeout(iceFallbackTimer); iceFallbackTimer = null; }
+          if (disconnectGraceTimer) { clearTimeout(disconnectGraceTimer); disconnectGraceTimer = null; }
           try { if (dc) dc.close(); } catch {}
           try { if (pc) pc.close(); } catch {}
           try { if (ws) ws.close(); } catch {}
@@ -604,6 +748,10 @@
           pc = null;
           ws = null;
           activeSessionId = null;
+          hasFirstFrame = false;
+          canvasDecoding = false;
+          setTransportMode('webrtc');
+          setStageOverlay(false);
           videoEl.srcObject = null;
           connectBtn.disabled = false;
           connectBtn.textContent = 'Conectar ao PC';
@@ -616,14 +764,25 @@
 
         function sendControl(msg) {
           if (dc && dc.readyState === 'open') {
-            try { dc.send(JSON.stringify(msg)); } catch {}
+            try { dc.send(JSON.stringify(msg)); return; } catch {}
+          }
+          if (ws && ws.readyState === WebSocket.OPEN && activeSessionId) {
+            try {
+              ws.send(JSON.stringify({
+                type: 'relay-control',
+                sessionId: activeSessionId,
+                payload: msg,
+              }));
+            } catch {}
           }
         }
 
         function mapPointerToNormalized(clientX, clientY) {
-          const rect = videoEl.getBoundingClientRect();
-          const vw = videoEl.videoWidth || rect.width;
-          const vh = videoEl.videoHeight || rect.height;
+          const isRelay = transportMode === 'relay';
+          const targetEl = isRelay ? canvasEl : videoEl;
+          const rect = targetEl.getBoundingClientRect();
+          const vw = isRelay ? (canvasEl.width || rect.width) : (videoEl.videoWidth || rect.width);
+          const vh = isRelay ? (canvasEl.height || rect.height) : (videoEl.videoHeight || rect.height);
           if (!vw || !vh || !rect.width || !rect.height) return null;
 
           const videoAspect = vw / vh;
@@ -647,13 +806,35 @@
           return { x: Number(nx.toFixed(4)), y: Number(ny.toFixed(4)) };
         }
 
+        const onVideoReadyCheck = () => {
+          if (videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
+            markFirstFrameReady();
+          }
+        };
+        videoEl.addEventListener('loadedmetadata', () => {
+          videoEl.play().catch(() => {});
+          onVideoReadyCheck();
+        });
+        videoEl.addEventListener('loadeddata', onVideoReadyCheck);
+        videoEl.addEventListener('playing', onVideoReadyCheck);
+        videoEl.addEventListener('resize', onVideoReadyCheck);
+
         async function startConnection(deviceId, password) {
           cleanupSession(false);
           connectBtn.disabled = true;
           connectBtn.textContent = 'Conectando...';
           setStatus('info', 'Conectando ao servidor de sinalização...');
 
-          let iceServers = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }];
+          let iceServers = [
+            {
+              urls: [
+                'stun:stun.l.google.com:19302',
+                'stun:stun1.l.google.com:19302',
+                'stun:stun2.l.google.com:19302',
+                'stun:stun.cloudflare.com:3478',
+              ],
+            },
+          ];
           try {
             const res = await fetch('/ice-config');
             if (res.ok) {
@@ -664,15 +845,36 @@
             }
           } catch {}
 
-          const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-          ws = new WebSocket(`${wsProto}//${window.location.host}/ws`);
+          let remoteDescSet = false;
+          let answerSent = false;
+          const pendingRemoteIce = [];
+          const pendingLocalIce = [];
 
-          ws.onopen = () => {
-            setStatus('info', 'Localizando computador...');
-            ws.send(JSON.stringify({ type: 'controller-connect', deviceId }));
+          const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+          const currentWs = new WebSocket(`${wsProto}//${window.location.host}/ws`);
+          ws = currentWs;
+
+          const requestRelayFallback = () => {
+            if (transportMode === 'relay') return;
+            if (currentWs.readyState === WebSocket.OPEN && activeSessionId) {
+              setStageOverlay(true, 'Rede bloqueou P2P — ativando modo Relay automático...');
+              try {
+                currentWs.send(JSON.stringify({
+                  type: 'relay-fallback-request',
+                  sessionId: activeSessionId,
+                }));
+              } catch {}
+            }
           };
 
-          ws.onmessage = async (ev) => {
+          currentWs.onopen = () => {
+            if (ws !== currentWs) return;
+            setStatus('info', 'Localizando computador...');
+            currentWs.send(JSON.stringify({ type: 'controller-connect', deviceId }));
+          };
+
+          currentWs.onmessage = async (ev) => {
+            if (ws !== currentWs) return;
             let msg;
             try { msg = JSON.parse(String(ev.data)); } catch { return; }
 
@@ -692,7 +894,7 @@
                   msg.iterations || 120000,
                   msg.nonce,
                 );
-                ws.send(JSON.stringify({
+                currentWs.send(JSON.stringify({
                   type: 'auth-response',
                   sessionId: activeSessionId,
                   proof,
@@ -716,11 +918,17 @@
               pc = new RTCPeerConnection({ iceServers });
 
               pc.onicecandidate = (e) => {
-                if (e.candidate && ws && ws.readyState === WebSocket.OPEN) {
-                  ws.send(JSON.stringify({
+                if (!e.candidate) return;
+                const cand = e.candidate.toJSON ? e.candidate.toJSON() : e.candidate;
+                if (!answerSent) {
+                  pendingLocalIce.push(cand);
+                  return;
+                }
+                if (currentWs.readyState === WebSocket.OPEN && activeSessionId) {
+                  currentWs.send(JSON.stringify({
                     type: 'rtc-ice',
                     sessionId: activeSessionId,
-                    candidate: e.candidate,
+                    candidate: cand,
                   }));
                 }
               };
@@ -728,8 +936,12 @@
               pc.ontrack = (e) => {
                 if (e.streams && e.streams[0]) {
                   videoEl.srcObject = e.streams[0];
+                  videoEl.play().catch(() => {});
                   loginView.style.display = 'none';
                   sessionView.classList.add('active');
+                  if (!hasFirstFrame) {
+                    setStageOverlay(true, 'Conectando vídeo (P2P)...');
+                  }
                   stageEl.focus();
                 }
               };
@@ -739,52 +951,154 @@
                 dc.onmessage = (dcEv) => {
                   try {
                     const data = JSON.parse(String(dcEv.data));
-                    if (data.type === 'displays' && Array.isArray(data.displays)) {
-                      displaySelect.innerHTML = '';
-                      currentSourceId = data.activeSourceId || '';
-                      if (typeof data.independentCursor === 'boolean') {
-                        independentCursor = data.independentCursor;
-                      }
-                      data.displays.forEach((d, idx) => {
-                        const opt = document.createElement('option');
-                        opt.value = d.sourceId;
-                        opt.textContent = d.name || `Monitor ${idx + 1}`;
-                        if (d.sourceId === data.activeSourceId) {
-                          opt.selected = true;
-                          if (d.url) parallelUrlInput.value = d.url;
-                        }
-                        displaySelect.appendChild(opt);
-                      });
-                      syncModeUi();
-                    } else if (data.type === 'cursor-mode' && typeof data.independent === 'boolean') {
-                      independentCursor = data.independent;
-                      syncModeUi();
-                    } else if (data.type === 'parallel-meta' && typeof data.url === 'string') {
-                      parallelUrlInput.value = data.url;
-                    }
+                    applyControlMeta(data);
                   } catch {}
                 };
               };
 
-              pc.onconnectionstatechange = () => {
-                if (pc && (pc.connectionState === 'failed' || pc.connectionState === 'disconnected')) {
-                  cleanupSession(true, 'Conexão encerrada pelo PC remoto.');
+              const handleWebRtcState = () => {
+                if (!pc) return;
+                const cs = pc.connectionState;
+                const is = pc.iceConnectionState;
+                if (cs === 'connected' || is === 'connected' || is === 'completed') {
+                  if (disconnectGraceTimer) {
+                    clearTimeout(disconnectGraceTimer);
+                    disconnectGraceTimer = null;
+                  }
+                  return;
+                }
+                if (cs === 'failed' || is === 'failed') {
+                  if (currentWs.readyState === WebSocket.OPEN) {
+                    requestRelayFallback();
+                  } else {
+                    cleanupSession(true, 'Conexão encerrada pelo PC remoto.');
+                  }
+                  return;
+                }
+                if (cs === 'disconnected' || is === 'disconnected') {
+                  if (transportMode === 'relay') return;
+                  if (!disconnectGraceTimer) {
+                    disconnectGraceTimer = setTimeout(() => {
+                      disconnectGraceTimer = null;
+                      if (
+                        pc &&
+                        pc.connectionState !== 'connected' &&
+                        pc.iceConnectionState !== 'connected' &&
+                        pc.iceConnectionState !== 'completed'
+                      ) {
+                        if (currentWs.readyState === WebSocket.OPEN) {
+                          requestRelayFallback();
+                        } else {
+                          cleanupSession(true, 'Conexão encerrada pelo PC remoto.');
+                        }
+                      }
+                    }, 6000);
+                  }
                 }
               };
 
+              pc.onconnectionstatechange = handleWebRtcState;
+              pc.oniceconnectionstatechange = handleWebRtcState;
+
               await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+              remoteDescSet = true;
+
+              while (pendingRemoteIce.length > 0) {
+                const cand = pendingRemoteIce.shift();
+                if (cand) {
+                  try { await pc.addIceCandidate(new RTCIceCandidate(cand)); } catch {}
+                }
+              }
+
               const answer = await pc.createAnswer();
               await pc.setLocalDescription(answer);
-              ws.send(JSON.stringify({
+              currentWs.send(JSON.stringify({
                 type: 'rtc-answer',
                 sessionId: activeSessionId,
                 sdp: pc.localDescription,
               }));
+              answerSent = true;
+
+              while (pendingLocalIce.length > 0) {
+                const cand = pendingLocalIce.shift();
+                if (cand && currentWs.readyState === WebSocket.OPEN && activeSessionId) {
+                  currentWs.send(JSON.stringify({
+                    type: 'rtc-ice',
+                    sessionId: activeSessionId,
+                    candidate: cand,
+                  }));
+                }
+              }
+
+              // Automatic fallback if P2P video doesn't start within 7.5s
+              iceFallbackTimer = setTimeout(() => {
+                iceFallbackTimer = null;
+                if (!hasFirstFrame && ws === currentWs) {
+                  requestRelayFallback();
+                }
+              }, 7500);
               return;
             }
 
-            if (msg.type === 'rtc-ice' && pc && msg.candidate) {
-              try { await pc.addIceCandidate(new RTCIceCandidate(msg.candidate)); } catch {}
+            if (msg.type === 'rtc-ice' && msg.candidate) {
+              if (!pc || !remoteDescSet) {
+                pendingRemoteIce.push(msg.candidate);
+              } else {
+                try { await pc.addIceCandidate(new RTCIceCandidate(msg.candidate)); } catch {}
+              }
+              return;
+            }
+
+            if (msg.type === 'relay-fallback-start') {
+              setTransportMode('relay');
+              loginView.style.display = 'none';
+              sessionView.classList.add('active');
+              if (!hasFirstFrame) {
+                setStageOverlay(true, 'Modo Relay ativo — recebendo imagem...');
+              }
+              stageEl.focus();
+              return;
+            }
+
+            if (msg.type === 'relay-frame' && typeof msg.jpeg === 'string' && msg.w && msg.h) {
+              if (transportMode !== 'relay') {
+                setTransportMode('relay');
+                loginView.style.display = 'none';
+                sessionView.classList.add('active');
+              }
+              if (!canvasDecoding && canvasCtx) {
+                canvasDecoding = true;
+                const img = new Image();
+                const fw = msg.w;
+                const fh = msg.h;
+                img.onload = () => {
+                  if (canvasEl.width !== fw || canvasEl.height !== fh) {
+                    canvasEl.width = fw;
+                    canvasEl.height = fh;
+                  }
+                  canvasCtx.drawImage(img, 0, 0, fw, fh);
+                  canvasDecoding = false;
+                  if (!hasFirstFrame) markFirstFrameReady();
+                };
+                img.onerror = () => {
+                  canvasDecoding = false;
+                };
+                img.src = 'data:image/jpeg;base64,' + msg.jpeg;
+              }
+              if (typeof msg.seq === 'number' && currentWs.readyState === WebSocket.OPEN && activeSessionId) {
+                try {
+                  currentWs.send(JSON.stringify({
+                    type: 'relay-frame-ack',
+                    sessionId: activeSessionId,
+                    seq: msg.seq,
+                  }));
+                } catch {}
+              }
+              return;
+            }
+
+            if (msg.type === 'relay-meta' && msg.payload) {
+              applyControlMeta(msg.payload);
               return;
             }
 
@@ -793,12 +1107,16 @@
             }
           };
 
-          ws.onerror = () => {
+          currentWs.onerror = () => {
+            if (ws !== currentWs) return;
             cleanupSession(true, 'Erro de conexão com o servidor relay.');
           };
-          ws.onclose = () => {
+          currentWs.onclose = () => {
+            if (ws !== currentWs) return;
             if (sessionView.classList.contains('active')) {
               cleanupSession(true, 'Conexão com o servidor encerrada.');
+            } else {
+              cleanupSession(true, 'Conexão com o servidor fechada antes de completar.');
             }
           };
         }
@@ -818,25 +1136,32 @@
           startConnection(cleanId, pwd);
         });
 
-        // Mouse & Touch Control on Video
-        videoEl.addEventListener('contextmenu', (e) => e.preventDefault());
+        // Mouse & Touch Control on both Video (WebRTC) and Canvas (WSS Relay Fallback)
+        [videoEl, canvasEl].forEach((surfaceEl) => {
+          surfaceEl.addEventListener('contextmenu', (e) => e.preventDefault());
 
-        videoEl.addEventListener('mousemove', (e) => {
-          const now = performance.now();
-          if (now - lastMoveTs < 16) return;
-          lastMoveTs = now;
-          const pt = mapPointerToNormalized(e.clientX, e.clientY);
-          if (pt) sendControl({ t: 'mm', x: pt.x, y: pt.y });
-        });
+          surfaceEl.addEventListener('mousemove', (e) => {
+            const now = performance.now();
+            if (now - lastMoveTs < 16) return;
+            lastMoveTs = now;
+            const pt = mapPointerToNormalized(e.clientX, e.clientY);
+            if (pt) sendControl({ t: 'mm', x: pt.x, y: pt.y });
+          });
 
-        videoEl.addEventListener('mousedown', (e) => {
-          e.preventDefault();
-          stageEl.focus();
-          const pt = mapPointerToNormalized(e.clientX, e.clientY);
-          if (pt) {
-            sendControl({ t: 'mm', x: pt.x, y: pt.y });
-            sendControl({ t: 'md', b: e.button, x: pt.x, y: pt.y });
-          }
+          surfaceEl.addEventListener('mousedown', (e) => {
+            e.preventDefault();
+            stageEl.focus();
+            const pt = mapPointerToNormalized(e.clientX, e.clientY);
+            if (pt) {
+              sendControl({ t: 'mm', x: pt.x, y: pt.y });
+              sendControl({ t: 'md', b: e.button, x: pt.x, y: pt.y });
+            }
+          });
+
+          surfaceEl.addEventListener('wheel', (e) => {
+            e.preventDefault();
+            sendControl({ t: 'wh', dx: Math.round(e.deltaX), dy: Math.round(e.deltaY) });
+          }, { passive: false });
         });
 
         window.addEventListener('mouseup', (e) => {
@@ -845,37 +1170,34 @@
           sendControl({ t: 'mu', b: e.button, x: pt ? pt.x : undefined, y: pt ? pt.y : undefined });
         });
 
-        videoEl.addEventListener('wheel', (e) => {
-          e.preventDefault();
-          sendControl({ t: 'wh', dx: Math.round(e.deltaX), dy: Math.round(e.deltaY) });
-        }, { passive: false });
-
-        // Basic Mobile Touch -> Left Click / Drag
+        // Basic Mobile Touch -> Left Click / Drag (both Video and Canvas)
         let touchDown = false;
-        videoEl.addEventListener('touchstart', (e) => {
-          if (e.touches.length !== 1) return;
-          e.preventDefault();
-          touchDown = true;
-          const t = e.touches[0];
-          const pt = mapPointerToNormalized(t.clientX, t.clientY);
-          if (pt) {
-            sendControl({ t: 'mm', x: pt.x, y: pt.y });
-            sendControl({ t: 'md', b: 0, x: pt.x, y: pt.y });
-          }
-        }, { passive: false });
+        [videoEl, canvasEl].forEach((surfaceEl) => {
+          surfaceEl.addEventListener('touchstart', (e) => {
+            if (e.touches.length !== 1) return;
+            e.preventDefault();
+            touchDown = true;
+            const t = e.touches[0];
+            const pt = mapPointerToNormalized(t.clientX, t.clientY);
+            if (pt) {
+              sendControl({ t: 'mm', x: pt.x, y: pt.y });
+              sendControl({ t: 'md', b: 0, x: pt.x, y: pt.y });
+            }
+          }, { passive: false });
 
-        videoEl.addEventListener('touchmove', (e) => {
-          if (!touchDown || e.touches.length !== 1) return;
-          e.preventDefault();
-          const t = e.touches[0];
-          const pt = mapPointerToNormalized(t.clientX, t.clientY);
-          if (pt) sendControl({ t: 'mm', x: pt.x, y: pt.y });
-        }, { passive: false });
+          surfaceEl.addEventListener('touchmove', (e) => {
+            if (!touchDown || e.touches.length !== 1) return;
+            e.preventDefault();
+            const t = e.touches[0];
+            const pt = mapPointerToNormalized(t.clientX, t.clientY);
+            if (pt) sendControl({ t: 'mm', x: pt.x, y: pt.y });
+          }, { passive: false });
 
-        videoEl.addEventListener('touchend', () => {
-          if (!touchDown) return;
-          touchDown = false;
-          sendControl({ t: 'mu', b: 0 });
+          surfaceEl.addEventListener('touchend', () => {
+            if (!touchDown) return;
+            touchDown = false;
+            sendControl({ t: 'mu', b: 0 });
+          });
         });
 
         // Keyboard Forwarding

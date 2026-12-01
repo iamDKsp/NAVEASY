@@ -4,7 +4,7 @@ import type net from 'node:net';
 import os from 'node:os';
 
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
-const MAX_PAYLOAD_BYTES = 512 * 1024;
+const MAX_PAYLOAD_BYTES = 1024 * 1024;
 const DEVICE_ID_RE = /^[a-z0-9]{6,20}$/i;
 
 function encodeFrame(opcode: number, payload: Buffer = Buffer.alloc(0)): Buffer {
@@ -65,12 +65,16 @@ class LocalWsPeer {
     }
   }
 
-  close(): void {
+  close(code = 1000, reason = ''): void {
     if (this.closed) return;
     this.closed = true;
     try {
+      const reasonBuf = Buffer.from(String(reason).slice(0, 100), 'utf8');
+      const payload = Buffer.alloc(2 + reasonBuf.length);
+      payload.writeUInt16BE(code, 0);
+      reasonBuf.copy(payload, 2);
       if (!this.socket.destroyed) {
-        this.socket.end(encodeFrame(0x8));
+        this.socket.end(encodeFrame(0x8, payload));
       }
     } catch {
       try {
@@ -182,7 +186,7 @@ export class LocalLanRelayServer {
   private readonly hosts = new Map<string, LocalWsPeer>();
   private readonly sessions = new Map<
     string,
-    { host: LocalWsPeer; controller: LocalWsPeer }
+    { host: LocalWsPeer; controller: LocalWsPeer; authenticated: boolean }
   >();
   private readonly peers = new Set<LocalWsPeer>();
   private activeUrl: string | null = null;
@@ -296,6 +300,10 @@ export class LocalLanRelayServer {
         .replace(/[^a-z0-9]/gi, '')
         .toLowerCase();
       if (!DEVICE_ID_RE.test(id)) return;
+      const prev = this.hosts.get(id);
+      if (prev && prev !== peer) {
+        prev.close(4001, 'Replaced by new host connection');
+      }
       peer.role = 'host';
       peer.deviceId = id;
       this.hosts.set(id, peer);
@@ -318,7 +326,7 @@ export class LocalLanRelayServer {
       const sessionId = `rs-${crypto.randomBytes(6).toString('hex')}`;
       peer.role = 'controller';
       peer.sessionId = sessionId;
-      this.sessions.set(sessionId, { host, controller: peer });
+      this.sessions.set(sessionId, { host, controller: peer, authenticated: false });
       host.sendJson({ type: 'auth-request', sessionId });
       return;
     }
@@ -331,13 +339,35 @@ export class LocalLanRelayServer {
       (type === 'auth-challenge' || type === 'auth-result' || type === 'rtc-offer') &&
       sess.host === peer
     ) {
-      sess.controller.sendJson(msg);
-      if (type === 'auth-result' && msg.ok === false) {
-        this.sessions.delete(sid);
+      if (type === 'auth-result') {
+        if (msg.ok === true) {
+          sess.authenticated = true;
+        } else {
+          sess.controller.sendJson(msg);
+          this.sessions.delete(sid);
+          return;
+        }
       }
+      sess.controller.sendJson(msg);
+      return;
+    }
+    if (
+      (type === 'relay-fallback-start' || type === 'relay-frame' || type === 'relay-meta') &&
+      sess.authenticated &&
+      sess.host === peer
+    ) {
+      sess.controller.sendJson(msg);
       return;
     }
     if ((type === 'auth-response' || type === 'rtc-answer') && sess.controller === peer) {
+      sess.host.sendJson(msg);
+      return;
+    }
+    if (
+      (type === 'relay-fallback-request' || type === 'relay-frame-ack' || type === 'relay-control') &&
+      sess.authenticated &&
+      sess.controller === peer
+    ) {
       sess.host.sendJson(msg);
       return;
     }

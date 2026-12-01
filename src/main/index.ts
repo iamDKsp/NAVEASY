@@ -2977,44 +2977,67 @@ async function createMainWindow(options?: {
   }
 }
 
-app
-  .whenReady()
-  .then(async () => {
-    // Dedicated standalone Web App launch mode (--app-id=app-xxxx from Desktop/Start Menu shortcut)
-    const standaloneAppId = parseAppIdArg(process.argv);
-    if (standaloneAppId) {
-      const targetWebApp = ensureWebAppManager().get(standaloneAppId);
-      if (targetWebApp) {
-        if (process.platform === 'win32') {
-          app.setAppUserModelId(targetWebApp.appUserModelId);
+const startupStandaloneAppId = parseAppIdArg(process.argv);
+const hasSingleInstanceLock = startupStandaloneAppId
+  ? true
+  : app.requestSingleInstanceLock();
+
+if (!hasSingleInstanceLock) {
+  app.quit();
+} else {
+  if (!startupStandaloneAppId) {
+    app.on('second-instance', () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        if (mainWindow.isMinimized()) {
+          mainWindow.restore();
         }
-        await openWebAppWindow(targetWebApp);
-        return;
-      }
-    }
-
-    const prefs = ensurePreferencesStore().get();
-    registerSplashIpcHandlers();
-
-    const useSplash = shouldShowStartupSplash(prefs);
-    if (useSplash) {
-      // Show lightweight splash first so it appears in ~150-300ms without competing against main React boot
-      await openSplashWindow('startup');
-    }
-
-    await createMainWindow({ showImmediately: !useSplash });
-
-    app.on('activate', () => {
-      if (BrowserWindow.getAllWindows().length === 0) {
-        void createMainWindow({ showImmediately: true }).catch((err) => {
-          console.error('[NavEasy] Failed to recreate main window:', err);
-        });
+        if (!mainWindow.isVisible()) {
+          mainWindow.show();
+        }
+        mainWindow.focus();
       }
     });
-  })
-  .catch((err) => {
-    console.error('[NavEasy] Fatal startup error:', err);
-  });
+  }
+
+  app
+    .whenReady()
+    .then(async () => {
+      // Dedicated standalone Web App launch mode (--app-id=app-xxxx from Desktop/Start Menu shortcut)
+      const standaloneAppId = parseAppIdArg(process.argv);
+      if (standaloneAppId) {
+        const targetWebApp = ensureWebAppManager().get(standaloneAppId);
+        if (targetWebApp) {
+          if (process.platform === 'win32') {
+            app.setAppUserModelId(targetWebApp.appUserModelId);
+          }
+          await openWebAppWindow(targetWebApp);
+          return;
+        }
+      }
+
+      const prefs = ensurePreferencesStore().get();
+      registerSplashIpcHandlers();
+
+      const useSplash = shouldShowStartupSplash(prefs);
+      if (useSplash) {
+        // Show lightweight splash first so it appears in ~150-300ms without competing against main React boot
+        await openSplashWindow('startup');
+      }
+
+      await createMainWindow({ showImmediately: !useSplash });
+
+      app.on('activate', () => {
+        if (BrowserWindow.getAllWindows().length === 0) {
+          void createMainWindow({ showImmediately: true }).catch((err) => {
+            console.error('[NavEasy] Failed to recreate main window:', err);
+          });
+        }
+      });
+    })
+    .catch((err) => {
+      console.error('[NavEasy] Fatal startup error:', err);
+    });
+}
 
 app.on('window-all-closed', () => {
   closeSplashWindow();

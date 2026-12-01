@@ -26,10 +26,12 @@ function buildIceServersFromEnv(customServers) {
       urls: [
         'stun:stun.l.google.com:19302',
         'stun:stun1.l.google.com:19302',
+        'stun:stun2.l.google.com:19302',
+        'stun:stun.cloudflare.com:3478',
       ],
     },
   ];
-  const turnUrl = process.env.TURN_URL?.trim();
+  const turnUrl = (process.env.TURN_URL || process.env.TURN_URLS || '').trim();
   const turnUser = process.env.TURN_USERNAME?.trim();
   const turnPass = process.env.TURN_CREDENTIAL?.trim();
   if (turnUrl && turnUser && turnPass) {
@@ -90,7 +92,7 @@ export function createRelayServer(options = {}) {
 
         const prev = hosts.get(deviceId);
         if (prev && prev.ws !== ws) {
-          prev.ws.close(1000, 'Replaced by new host connection');
+          prev.ws.close(4001, 'Replaced by new host connection');
         }
         ws._role = 'host';
         ws._deviceId = deviceId;
@@ -123,6 +125,7 @@ export function createRelayServer(options = {}) {
           deviceId,
           hostWs: host.ws,
           controllerWs: ws,
+          authenticated: false,
           createdAt: Date.now(),
         });
 
@@ -140,10 +143,26 @@ export function createRelayServer(options = {}) {
         // Strictly Host -> Controller
         const sess = sessions.get(msg.sessionId);
         if (!sess || sess.hostWs !== ws) return;
-        sess.controllerWs.sendJson(msg);
-        if (msg.type === 'auth-result' && msg.ok === false) {
-          sessions.delete(sess.sessionId);
+        if (msg.type === 'auth-result') {
+          if (msg.ok === true) {
+            sess.authenticated = true;
+          } else {
+            sess.controllerWs.sendJson(msg);
+            sessions.delete(sess.sessionId);
+            return;
+          }
         }
+        sess.controllerWs.sendJson(msg);
+        return;
+      }
+
+      case 'relay-fallback-start':
+      case 'relay-frame':
+      case 'relay-meta': {
+        // Strictly authenticated Host -> Controller (automatic WSS fallback when P2P ICE is blocked)
+        const sess = sessions.get(msg.sessionId);
+        if (!sess || !sess.authenticated || sess.hostWs !== ws) return;
+        sess.controllerWs.sendJson(msg);
         return;
       }
 
@@ -152,6 +171,16 @@ export function createRelayServer(options = {}) {
         // Strictly Controller -> Host
         const sess = sessions.get(msg.sessionId);
         if (!sess || sess.controllerWs !== ws) return;
+        sess.hostWs.sendJson(msg);
+        return;
+      }
+
+      case 'relay-fallback-request':
+      case 'relay-frame-ack':
+      case 'relay-control': {
+        // Strictly authenticated Controller -> Host
+        const sess = sessions.get(msg.sessionId);
+        if (!sess || !sess.authenticated || sess.controllerWs !== ws) return;
         sess.hostWs.sendJson(msg);
         return;
       }

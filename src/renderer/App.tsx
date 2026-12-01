@@ -903,12 +903,16 @@ export const App: React.FC = () => {
                         ? 'bg-warn-bg text-warn hover:opacity-90'
                         : remote.relayStatus === 'online'
                           ? 'text-ok hover:bg-elevated'
-                          : 'text-ink-muted hover:bg-elevated'
+                          : remote.relayStatus === 'error'
+                            ? 'text-err hover:bg-elevated'
+                            : 'text-ink-muted hover:bg-elevated'
                     }`}
                     title={
                       remote.remoteState.activeSessionsCount > 0
                         ? 'Clique para encerrar imediatamente a sessão remota ativa'
-                        : 'Abrir configurações do NavEasy Remote'
+                        : remote.relayError
+                          ? remote.relayError
+                          : 'Abrir configurações do NavEasy Remote'
                     }
                   >
                     <span
@@ -917,7 +921,9 @@ export const App: React.FC = () => {
                           ? 'bg-warn'
                           : remote.relayStatus === 'online'
                             ? 'bg-ok'
-                            : 'bg-ink-subtle'
+                            : remote.relayStatus === 'error'
+                              ? 'bg-err'
+                              : 'bg-ink-subtle'
                       }`}
                     />
                     <span>
@@ -925,7 +931,9 @@ export const App: React.FC = () => {
                         ? `Remoto: ${remote.remoteState.activeSessionsCount} conectado · Encerrar`
                         : remote.relayStatus === 'online'
                           ? `Remoto Online (${remote.remoteState.formattedDeviceId})`
-                          : 'Remoto: conectando...'}
+                          : remote.relayStatus === 'error'
+                            ? 'Remoto: offline (clique p/ ver)'
+                            : 'Remoto: conectando...'}
                     </span>
                   </button>
                 )}
@@ -1004,6 +1012,7 @@ export const App: React.FC = () => {
             relayError={remote.relayError}
             viewerError={remote.viewerError}
             onClearViewerError={remote.clearViewerError}
+            onReconnectRelay={remote.reconnectRelay}
             onClose={closeRemoteModal}
             onUpdateConfig={remote.updateRemoteConfig}
             onSavePeer={remote.saveRemotePeer}
@@ -1020,6 +1029,10 @@ export const App: React.FC = () => {
             onDisconnect={() => remote.disconnectViewer()}
             onSendControl={remote.sendViewerControl}
             onSendCombo={remote.sendViewerCombo}
+            onVideoReady={remote.markViewerVideoReady}
+            registerFallbackFrameHandler={
+              remote.registerViewerFallbackFrameHandler
+            }
           />
         )}
       </div>

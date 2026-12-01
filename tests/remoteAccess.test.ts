@@ -217,13 +217,74 @@ describe('NavEasy Remote — Auth, Input Mapping & Signaling Relay', () => {
       expect(offerMsg.type).toBe('rtc-offer');
       expect((offerMsg.sdp as { sdp: string }).sdp).toBe(longSdp);
 
-      // Disconnecting controller notifies host with session-end
-      const endPromise = nextJson(hostWs);
-      ctrlWs.close();
-      const endMsg = await endPromise;
-      expect(endMsg.type).toBe('session-end');
+      // WSS fallback messages must ONLY relay after host emits auth-result ok:true
+      const authOkPromise = nextJson(ctrlWs);
+      hostWs.send(
+        JSON.stringify({
+          type: 'auth-result',
+          sessionId,
+          ok: true,
+        }),
+      );
+      const authOkMsg = await authOkPromise;
+      expect(authOkMsg.type).toBe('auth-result');
+      expect(authOkMsg.ok).toBe(true);
 
-      hostWs.close();
+      // Controller -> Host fallback request + control
+      const fallbackReqPromise = nextJson(hostWs);
+      ctrlWs.send(
+        JSON.stringify({ type: 'relay-fallback-request', sessionId }),
+      );
+      expect((await fallbackReqPromise).type).toBe('relay-fallback-request');
+
+      // Host -> Controller fallback start + frame
+      const fallbackStartPromise = nextJson(ctrlWs);
+      hostWs.send(
+        JSON.stringify({ type: 'relay-fallback-start', sessionId }),
+      );
+      expect((await fallbackStartPromise).type).toBe('relay-fallback-start');
+
+      const framePromise = nextJson(ctrlWs);
+      hostWs.send(
+        JSON.stringify({
+          type: 'relay-frame',
+          sessionId,
+          seq: 1,
+          jpeg: 'AAAA',
+          w: 1280,
+          h: 720,
+        }),
+      );
+      const frameMsg = await framePromise;
+      expect(frameMsg.type).toBe('relay-frame');
+      expect(frameMsg.seq).toBe(1);
+
+      // Duplicate host registering same deviceId closes previous host with 4001
+      const closeCodePromise = new Promise<{ code: number; reason: string }>(
+        (resolve) => {
+          hostWs.addEventListener(
+            'close',
+            (ev) => resolve({ code: ev.code, reason: ev.reason }),
+            { once: true },
+          );
+        },
+      );
+      const dupHostWs = await openWs(`ws://127.0.0.1:${port}/ws`);
+      const dupRegPromise = nextJson(dupHostWs);
+      dupHostWs.send(
+        JSON.stringify({
+          type: 'host-register',
+          deviceId: '842917305',
+          hostName: 'Meu-PC-2',
+        }),
+      );
+      expect((await dupRegPromise).type).toBe('host-registered');
+      const closedInfo = await closeCodePromise;
+      expect(closedInfo.code).toBe(4001);
+      expect(closedInfo.reason).toContain('Replaced');
+
+      ctrlWs.close();
+      dupHostWs.close();
     } finally {
       await relay.stop();
     }

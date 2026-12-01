@@ -29,6 +29,7 @@ import type {
 } from '@shared/types';
 import type {
   RelayConnectionStatus,
+  RemoteFallbackFrame,
   RemoteViewerSession,
 } from '../hooks/useRemoteAccess';
 
@@ -38,6 +39,7 @@ export interface RemoteAccessModalProps {
   relayError: string | null;
   viewerError: string | null;
   onClearViewerError: () => void;
+  onReconnectRelay?: () => void;
   onClose: () => void;
   onUpdateConfig: (
     patch: RemoteConfigUpdateInput,
@@ -63,6 +65,7 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
   relayError,
   viewerError,
   onClearViewerError,
+  onReconnectRelay,
   onClose,
   onUpdateConfig,
   onSavePeer,
@@ -514,9 +517,20 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
                 </label>
 
                 {(hostErr || relayError) && (
-                  <div className="flex items-start gap-2 rounded-lg border border-err-border bg-err-bg px-3 py-2 text-xs text-err">
-                    <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                    <span>{hostErr || relayError}</span>
+                  <div className="flex items-start justify-between gap-2 rounded-lg border border-err-border bg-err-bg px-3 py-2 text-xs text-err">
+                    <div className="flex items-start gap-2">
+                      <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                      <span>{hostErr || relayError}</span>
+                    </div>
+                    {!hostErr && relayStatus === 'error' && onReconnectRelay && (
+                      <button
+                        type="button"
+                        onClick={onReconnectRelay}
+                        className="shrink-0 rounded-md border border-err-border bg-canvas px-2 py-1 text-[10px] font-semibold text-err transition hover:bg-surface"
+                      >
+                        Reconectar
+                      </button>
+                    )}
                   </div>
                 )}
 
@@ -694,6 +708,10 @@ export interface RemoteViewerOverlayProps {
   onDisconnect: () => void;
   onSendControl: (payload: Record<string, unknown>) => void;
   onSendCombo: (combo: RemoteComboId) => void;
+  onVideoReady?: () => void;
+  registerFallbackFrameHandler?: (
+    handler: ((frame: RemoteFallbackFrame) => void) | null,
+  ) => void;
 }
 
 export const RemoteViewerOverlay: React.FC<RemoteViewerOverlayProps> = ({
@@ -701,10 +719,14 @@ export const RemoteViewerOverlay: React.FC<RemoteViewerOverlayProps> = ({
   onDisconnect,
   onSendControl,
   onSendCombo,
+  onVideoReady,
+  registerFallbackFrameHandler,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const canvasDecodingRef = useRef(false);
   const lastMoveRef = useRef(0);
   const [clipDrawerOpen, setClipDrawerOpen] = useState(false);
   const [clipText, setClipText] = useState('');
@@ -713,6 +735,7 @@ export const RemoteViewerOverlay: React.FC<RemoteViewerOverlayProps> = ({
   );
 
   const isParallelMode = session.activeSourceId.startsWith('parallel:');
+  const isRelayTransport = session.transport === 'relay';
 
   useEffect(() => {
     setParallelUrlInput(session.parallelUrl || '');
@@ -720,19 +743,50 @@ export const RemoteViewerOverlay: React.FC<RemoteViewerOverlayProps> = ({
 
   useEffect(() => {
     const v = videoRef.current;
-    if (v && session.stream) {
+    if (v && session.stream && !isRelayTransport) {
       v.srcObject = session.stream;
       void v.play().catch(() => {});
       stageRef.current?.focus();
     }
-  }, [session.stream]);
+  }, [session.stream, isRelayTransport]);
+
+  useEffect(() => {
+    if (!registerFallbackFrameHandler) return;
+    registerFallbackFrameHandler((frame) => {
+      const canvas = canvasRef.current;
+      if (!canvas || canvasDecodingRef.current) return;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      canvasDecodingRef.current = true;
+      const img = new Image();
+      img.onload = () => {
+        if (canvas.width !== frame.w || canvas.height !== frame.h) {
+          canvas.width = frame.w;
+          canvas.height = frame.h;
+        }
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        canvasDecodingRef.current = false;
+      };
+      img.onerror = () => {
+        canvasDecodingRef.current = false;
+      };
+      img.src = `data:image/jpeg;base64,${frame.jpeg}`;
+    });
+    return () => {
+      registerFallbackFrameHandler(null);
+    };
+  }, [registerFallbackFrameHandler]);
 
   const mapPointer = (clientX: number, clientY: number) => {
-    const v = videoRef.current;
-    if (!v) return null;
-    const rect = v.getBoundingClientRect();
-    const vw = v.videoWidth || rect.width;
-    const vh = v.videoHeight || rect.height;
+    const targetEl = isRelayTransport ? canvasRef.current : videoRef.current;
+    if (!targetEl) return null;
+    const rect = targetEl.getBoundingClientRect();
+    const vw = isRelayTransport
+      ? (canvasRef.current?.width || rect.width)
+      : (videoRef.current?.videoWidth || rect.width);
+    const vh = isRelayTransport
+      ? (canvasRef.current?.height || rect.height)
+      : (videoRef.current?.videoHeight || rect.height);
     if (!vw || !vh || !rect.width || !rect.height) return null;
 
     const videoAspect = vw / vh;
@@ -754,6 +808,13 @@ export const RemoteViewerOverlay: React.FC<RemoteViewerOverlayProps> = ({
     return { x: Number(nx.toFixed(4)), y: Number(ny.toFixed(4)) };
   };
 
+  const handleVideoFrameReady = () => {
+    const v = videoRef.current;
+    if (v && v.videoWidth > 0 && v.videoHeight > 0) {
+      onVideoReady?.();
+    }
+  };
+
   return (
     <div
       ref={containerRef}
@@ -770,6 +831,20 @@ export const RemoteViewerOverlay: React.FC<RemoteViewerOverlayProps> = ({
               }`}
             />
             <span className="truncate">{session.hostName}</span>
+            <span
+              className={`rounded px-1 py-[1px] font-mono text-[9px] font-semibold uppercase ${
+                isRelayTransport
+                  ? 'bg-accent-soft text-accent-text'
+                  : 'bg-ok-bg text-ok'
+              }`}
+              title={
+                isRelayTransport
+                  ? 'Transmitindo via Relay WSS automático (compatível com qualquer rede/4G/firewall)'
+                  : 'Transmitindo via WebRTC P2P direto'
+              }
+            >
+              {isRelayTransport ? 'Relay' : 'P2P'}
+            </span>
           </span>
 
           {session.displays.length > 0 && (
@@ -965,52 +1040,109 @@ export const RemoteViewerOverlay: React.FC<RemoteViewerOverlayProps> = ({
         }}
         className="relative flex min-h-0 flex-1 items-center justify-center bg-black outline-none"
       >
-        {!session.stream ? (
-          <div className="text-xs text-ink-muted">
-            {session.status === 'authenticating'
-              ? 'Autenticando senha pessoal...'
-              : 'Conectando à tela remota...'}
+        <video
+          ref={videoRef}
+          autoPlay
+          playsInline
+          muted
+          onLoadedMetadata={() => {
+            void videoRef.current?.play().catch(() => {});
+            handleVideoFrameReady();
+          }}
+          onLoadedData={handleVideoFrameReady}
+          onPlaying={handleVideoFrameReady}
+          onResize={handleVideoFrameReady}
+          onContextMenu={(e) => e.preventDefault()}
+          onMouseMove={(e) => {
+            const now = performance.now();
+            if (now - lastMoveRef.current < 16) return;
+            lastMoveRef.current = now;
+            const pt = mapPointer(e.clientX, e.clientY);
+            if (pt) onSendControl({ t: 'mm', x: pt.x, y: pt.y });
+          }}
+          onMouseDown={(e) => {
+            e.preventDefault();
+            stageRef.current?.focus();
+            const pt = mapPointer(e.clientX, e.clientY);
+            if (pt) {
+              onSendControl({ t: 'mm', x: pt.x, y: pt.y });
+              onSendControl({ t: 'md', b: e.button, x: pt.x, y: pt.y });
+            }
+          }}
+          onMouseUp={(e) => {
+            const pt = mapPointer(e.clientX, e.clientY);
+            onSendControl({
+              t: 'mu',
+              b: e.button,
+              ...(pt ? { x: pt.x, y: pt.y } : {}),
+            });
+          }}
+          onWheel={(e) => {
+            onSendControl({
+              t: 'wh',
+              dx: Math.round(e.deltaX),
+              dy: Math.round(e.deltaY),
+            });
+          }}
+          className={`h-full w-full select-none object-contain ${
+            !isRelayTransport && session.stream ? 'block' : 'hidden'
+          }`}
+        />
+
+        <canvas
+          ref={canvasRef}
+          onContextMenu={(e) => e.preventDefault()}
+          onMouseMove={(e) => {
+            const now = performance.now();
+            if (now - lastMoveRef.current < 16) return;
+            lastMoveRef.current = now;
+            const pt = mapPointer(e.clientX, e.clientY);
+            if (pt) onSendControl({ t: 'mm', x: pt.x, y: pt.y });
+          }}
+          onMouseDown={(e) => {
+            e.preventDefault();
+            stageRef.current?.focus();
+            const pt = mapPointer(e.clientX, e.clientY);
+            if (pt) {
+              onSendControl({ t: 'mm', x: pt.x, y: pt.y });
+              onSendControl({ t: 'md', b: e.button, x: pt.x, y: pt.y });
+            }
+          }}
+          onMouseUp={(e) => {
+            const pt = mapPointer(e.clientX, e.clientY);
+            onSendControl({
+              t: 'mu',
+              b: e.button,
+              ...(pt ? { x: pt.x, y: pt.y } : {}),
+            });
+          }}
+          onWheel={(e) => {
+            onSendControl({
+              t: 'wh',
+              dx: Math.round(e.deltaX),
+              dy: Math.round(e.deltaY),
+            });
+          }}
+          className={`h-full w-full select-none object-contain ${
+            isRelayTransport ? 'block' : 'hidden'
+          }`}
+        />
+
+        {(session.status !== 'connected' || Boolean(session.statusMessage)) && (
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/70">
+            <div className="rounded-xl border border-line bg-surface/95 px-4 py-3 text-center text-xs text-ink shadow-xl">
+              <div className="font-medium">
+                {session.statusMessage ||
+                  (session.status === 'authenticating'
+                    ? 'Autenticando senha pessoal...'
+                    : 'Conectando à tela remota...')}
+              </div>
+              <div className="mt-1 text-[11px] text-ink-muted">
+                Se a rede bloquear P2P direto, o modo Relay automático assume em
+                alguns segundos.
+              </div>
+            </div>
           </div>
-        ) : (
-          <video
-            ref={videoRef}
-            autoPlay
-            playsInline
-            muted
-            onContextMenu={(e) => e.preventDefault()}
-            onMouseMove={(e) => {
-              const now = performance.now();
-              if (now - lastMoveRef.current < 16) return;
-              lastMoveRef.current = now;
-              const pt = mapPointer(e.clientX, e.clientY);
-              if (pt) onSendControl({ t: 'mm', x: pt.x, y: pt.y });
-            }}
-            onMouseDown={(e) => {
-              e.preventDefault();
-              stageRef.current?.focus();
-              const pt = mapPointer(e.clientX, e.clientY);
-              if (pt) {
-                onSendControl({ t: 'mm', x: pt.x, y: pt.y });
-                onSendControl({ t: 'md', b: e.button, x: pt.x, y: pt.y });
-              }
-            }}
-            onMouseUp={(e) => {
-              const pt = mapPointer(e.clientX, e.clientY);
-              onSendControl({
-                t: 'mu',
-                b: e.button,
-                ...(pt ? { x: pt.x, y: pt.y } : {}),
-              });
-            }}
-            onWheel={(e) => {
-              onSendControl({
-                t: 'wh',
-                dx: Math.round(e.deltaX),
-                dy: Math.round(e.deltaY),
-              });
-            }}
-            className="h-full w-full select-none object-contain"
-          />
         )}
       </div>
 

@@ -13,11 +13,21 @@ export type RelayConnectionStatus =
   | 'online'
   | 'error';
 
+export type RemoteTransportMode = 'webrtc' | 'relay';
+
+export interface RemoteFallbackFrame {
+  jpeg: string;
+  w: number;
+  h: number;
+}
+
 export interface RemoteViewerSession {
   deviceId: string;
   hostName: string;
   relayUrl: string;
-  status: 'connecting' | 'authenticating' | 'connected';
+  status: 'connecting' | 'authenticating' | 'negotiating' | 'connected';
+  transport: RemoteTransportMode;
+  statusMessage?: string;
   stream: MediaStream | null;
   displays: RemoteDisplayInfo[];
   activeSourceId: string;
@@ -30,9 +40,18 @@ const DEFAULT_ICE_SERVERS: RTCIceServer[] = [
     urls: [
       'stun:stun.l.google.com:19302',
       'stun:stun1.l.google.com:19302',
+      'stun:stun2.l.google.com:19302',
+      'stun:stun.cloudflare.com:3478',
     ],
   },
 ];
+
+const HOST_ICE_FALLBACK_TIMEOUT_MS = 7000;
+const VIEWER_ICE_FALLBACK_TIMEOUT_MS = 7500;
+const WEBRTC_DISCONNECT_GRACE_MS = 6000;
+const FALLBACK_FRAME_INTERVAL_MS = 85; // ~12 FPS smooth WSS fallback
+const FALLBACK_MAX_WIDTH = 1280;
+const FALLBACK_JPEG_QUALITY = 0.62;
 
 function httpToWsBase(httpUrl: string): string {
   const clean = httpUrl.trim().replace(/\/+$/, '');
@@ -126,19 +145,79 @@ async function captureDesktopDisplayStream(
     },
   } as unknown as MediaStreamConstraints;
 
-  return navigator.mediaDevices.getUserMedia(constraints);
+  const stream = await navigator.mediaDevices.getUserMedia(constraints);
+  const videoTrack = stream.getVideoTracks()[0];
+  if (videoTrack && 'contentHint' in videoTrack) {
+    try {
+      videoTrack.contentHint = 'detail';
+    } catch {}
+  }
+  return stream;
 }
 
 interface ActiveHostPeer {
   sessionId: string;
+  ws: WebSocket;
   pc: RTCPeerConnection;
   dc: RTCDataChannel | null;
   stream: MediaStream | null;
   activeSourceId: string;
+  lastDisplays: RemoteDisplayInfo[];
+  offerSent: boolean;
+  remoteDescSet: boolean;
+  pendingLocalIce: RTCIceCandidateInit[];
+  pendingRemoteIce: RTCIceCandidateInit[];
+  disconnectTimer: number | null;
+  iceFallbackTimer: number | null;
+  wsFallbackActive: boolean;
+  fallbackLoopTimer: number | null;
+  fallbackVideoEl: HTMLVideoElement | null;
+  fallbackCanvas: HTMLCanvasElement | null;
+  fallbackCtx: CanvasRenderingContext2D | null;
+  fallbackSeq: number;
+  fallbackAckSeq: number;
+  fallbackLastSentAt: number;
   parallelCanvas: HTMLCanvasElement | null;
   parallelCtx: CanvasRenderingContext2D | null;
   parallelDecoding: boolean;
   lastParallelUrl: string;
+}
+
+function sendHostMeta(peer: ActiveHostPeer, payload: Record<string, unknown>): void {
+  if (peer.dc && peer.dc.readyState === 'open') {
+    try {
+      peer.dc.send(JSON.stringify(payload));
+      return;
+    } catch {}
+  }
+  if (peer.wsFallbackActive && peer.ws.readyState === WebSocket.OPEN) {
+    try {
+      peer.ws.send(
+        JSON.stringify({
+          type: 'relay-meta',
+          sessionId: peer.sessionId,
+          payload,
+        }),
+      );
+    } catch {}
+  }
+}
+
+function stopPeerFallbackLoop(peer: ActiveHostPeer): void {
+  peer.wsFallbackActive = false;
+  if (peer.fallbackLoopTimer !== null) {
+    window.clearInterval(peer.fallbackLoopTimer);
+    peer.fallbackLoopTimer = null;
+  }
+  if (peer.fallbackVideoEl) {
+    try {
+      peer.fallbackVideoEl.pause();
+      peer.fallbackVideoEl.srcObject = null;
+    } catch {}
+    peer.fallbackVideoEl = null;
+  }
+  peer.fallbackCanvas = null;
+  peer.fallbackCtx = null;
 }
 
 export function useRemoteAccess(options: {
@@ -169,6 +248,7 @@ export function useRemoteAccess(options: {
 
   const [relayStatus, setRelayStatus] = useState<RelayConnectionStatus>('idle');
   const [relayError, setRelayError] = useState<string | null>(null);
+  const [reconnectNonce, setReconnectNonce] = useState(0);
   const [viewerSession, setViewerSession] =
     useState<RemoteViewerSession | null>(null);
   const [viewerError, setViewerError] = useState<string | null>(null);
@@ -183,20 +263,14 @@ export function useRemoteAccess(options: {
     independentCursorRef.current = remoteState.independentCursor;
     // Notify any active connected controller when host toggles independent cursor mode
     for (const peer of hostPeersRef.current.values()) {
-      if (peer.dc && peer.dc.readyState === 'open') {
-        try {
-          peer.dc.send(
-            JSON.stringify({
-              type: 'cursor-mode',
-              independent: remoteState.independentCursor,
-            }),
-          );
-        } catch {}
-      }
+      sendHostMeta(peer, {
+        type: 'cursor-mode',
+        independent: remoteState.independentCursor,
+      });
     }
   }, [remoteState.independentCursor]);
 
-  // Paint incoming Main-process parallel browser JPEG frames onto each watching peer's WebRTC canvas
+  // Paint incoming Main-process parallel browser JPEG frames onto each watching peer's canvas
   useEffect(() => {
     if (!isElectronBridge || !window.naveasy?.onRemoteParallelFrame) return;
     const unsub = window.naveasy.onRemoteParallelFrame((frame) => {
@@ -210,23 +284,14 @@ export function useRemoteAccess(options: {
         ) {
           continue;
         }
-        if (
-          frame.url &&
-          frame.url !== peer.lastParallelUrl &&
-          peer.dc &&
-          peer.dc.readyState === 'open'
-        ) {
+        if (frame.url && frame.url !== peer.lastParallelUrl) {
           peer.lastParallelUrl = frame.url;
-          try {
-            peer.dc.send(
-              JSON.stringify({
-                type: 'parallel-meta',
-                sourceId: frame.sourceId,
-                url: frame.url,
-                title: frame.title || '',
-              }),
-            );
-          } catch {}
+          sendHostMeta(peer, {
+            type: 'parallel-meta',
+            sourceId: frame.sourceId,
+            url: frame.url,
+            title: frame.title || '',
+          });
         }
 
         peer.parallelDecoding = true;
@@ -269,6 +334,37 @@ export function useRemoteAccess(options: {
   const viewerPcRef = useRef<RTCPeerConnection | null>(null);
   const viewerDcRef = useRef<RTCDataChannel | null>(null);
   const viewerSessionIdRef = useRef<string | null>(null);
+  const viewerFallbackActiveRef = useRef<boolean>(false);
+  const viewerHasFrameRef = useRef<boolean>(false);
+  const viewerFallbackTimerRef = useRef<number | null>(null);
+  const viewerDisconnectTimerRef = useRef<number | null>(null);
+  const viewerFallbackHandlerRef = useRef<
+    ((frame: RemoteFallbackFrame) => void) | null
+  >(null);
+  const lastViewerFallbackFrameRef = useRef<RemoteFallbackFrame | null>(null);
+
+  const registerViewerFallbackFrameHandler = useCallback(
+    (handler: ((frame: RemoteFallbackFrame) => void) | null) => {
+      viewerFallbackHandlerRef.current = handler;
+      if (handler && lastViewerFallbackFrameRef.current) {
+        handler(lastViewerFallbackFrameRef.current);
+      }
+    },
+    [],
+  );
+
+  const markViewerVideoReady = useCallback(() => {
+    viewerHasFrameRef.current = true;
+    if (viewerFallbackTimerRef.current !== null) {
+      window.clearTimeout(viewerFallbackTimerRef.current);
+      viewerFallbackTimerRef.current = null;
+    }
+    setViewerSession((prev) =>
+      prev && (prev.status !== 'connected' || prev.statusMessage)
+        ? { ...prev, status: 'connected', statusMessage: undefined }
+        : prev,
+    );
+  }, []);
 
   // Sync initial & live state from Main process
   useEffect(() => {
@@ -300,6 +396,15 @@ export function useRemoteAccess(options: {
     const peer = hostPeersRef.current.get(sessionId);
     if (peer) {
       hostPeersRef.current.delete(sessionId);
+      if (peer.disconnectTimer !== null) {
+        window.clearTimeout(peer.disconnectTimer);
+        peer.disconnectTimer = null;
+      }
+      if (peer.iceFallbackTimer !== null) {
+        window.clearTimeout(peer.iceFallbackTimer);
+        peer.iceFallbackTimer = null;
+      }
+      stopPeerFallbackLoop(peer);
       peer.parallelCanvas = null;
       peer.parallelCtx = null;
       try {
@@ -352,8 +457,314 @@ export function useRemoteAccess(options: {
     let cancelled = false;
     let retryDelayMs = 2500;
 
+    const activateHostWsFallback = (peerRecord: ActiveHostPeer) => {
+      if (cancelled || peerRecord.wsFallbackActive) return;
+      if (peerRecord.ws.readyState !== WebSocket.OPEN) return;
+      if (!hostPeersRef.current.has(peerRecord.sessionId)) return;
+
+      peerRecord.wsFallbackActive = true;
+      if (peerRecord.iceFallbackTimer !== null) {
+        window.clearTimeout(peerRecord.iceFallbackTimer);
+        peerRecord.iceFallbackTimer = null;
+      }
+      if (peerRecord.disconnectTimer !== null) {
+        window.clearTimeout(peerRecord.disconnectTimer);
+        peerRecord.disconnectTimer = null;
+      }
+
+      try {
+        peerRecord.ws.send(
+          JSON.stringify({
+            type: 'relay-fallback-start',
+            sessionId: peerRecord.sessionId,
+          }),
+        );
+      } catch {
+        return;
+      }
+
+      sendHostMeta(peerRecord, {
+        type: 'displays',
+        displays: peerRecord.lastDisplays,
+        activeSourceId: peerRecord.activeSourceId,
+        independentCursor: independentCursorRef.current,
+      });
+
+      const canvas = document.createElement('canvas');
+      const ctx = canvas.getContext('2d');
+      peerRecord.fallbackCanvas = canvas;
+      peerRecord.fallbackCtx = ctx;
+
+      const video = document.createElement('video');
+      video.muted = true;
+      video.playsInline = true;
+      video.autoplay = true;
+      if (peerRecord.stream && !peerRecord.activeSourceId.startsWith('parallel:')) {
+        video.srcObject = peerRecord.stream;
+        void video.play().catch(() => {});
+      }
+      peerRecord.fallbackVideoEl = video;
+
+      peerRecord.fallbackLoopTimer = window.setInterval(() => {
+        if (
+          cancelled ||
+          !peerRecord.wsFallbackActive ||
+          peerRecord.ws.readyState !== WebSocket.OPEN ||
+          !peerRecord.fallbackCanvas ||
+          !peerRecord.fallbackCtx
+        ) {
+          return;
+        }
+        // Backpressure guards: never flood slow 4G/relay links
+        if (peerRecord.ws.bufferedAmount > 256 * 1024) return;
+        const inFlight = peerRecord.fallbackSeq - peerRecord.fallbackAckSeq;
+        if (inFlight >= 2 && Date.now() - peerRecord.fallbackLastSentAt < 900) {
+          return;
+        }
+
+        let drawSource: CanvasImageSource | null = null;
+        let sw = 0;
+        let sh = 0;
+
+        if (peerRecord.activeSourceId.startsWith('parallel:')) {
+          if (
+            peerRecord.parallelCanvas &&
+            peerRecord.parallelCanvas.width > 0 &&
+            peerRecord.parallelCanvas.height > 0
+          ) {
+            drawSource = peerRecord.parallelCanvas;
+            sw = peerRecord.parallelCanvas.width;
+            sh = peerRecord.parallelCanvas.height;
+          }
+        } else if (peerRecord.fallbackVideoEl) {
+          if (
+            peerRecord.stream &&
+            peerRecord.fallbackVideoEl.srcObject !== peerRecord.stream
+          ) {
+            peerRecord.fallbackVideoEl.srcObject = peerRecord.stream;
+            void peerRecord.fallbackVideoEl.play().catch(() => {});
+          }
+          if (
+            peerRecord.fallbackVideoEl.readyState >= 2 &&
+            peerRecord.fallbackVideoEl.videoWidth > 0 &&
+            peerRecord.fallbackVideoEl.videoHeight > 0
+          ) {
+            drawSource = peerRecord.fallbackVideoEl;
+            sw = peerRecord.fallbackVideoEl.videoWidth;
+            sh = peerRecord.fallbackVideoEl.videoHeight;
+          }
+        }
+
+        if (!drawSource || sw < 16 || sh < 16) return;
+
+        const scale = sw > FALLBACK_MAX_WIDTH ? FALLBACK_MAX_WIDTH / sw : 1;
+        const tw = Math.max(2, Math.round(sw * scale));
+        const th = Math.max(2, Math.round(sh * scale));
+
+        if (
+          peerRecord.fallbackCanvas.width !== tw ||
+          peerRecord.fallbackCanvas.height !== th
+        ) {
+          peerRecord.fallbackCanvas.width = tw;
+          peerRecord.fallbackCanvas.height = th;
+        }
+
+        try {
+          peerRecord.fallbackCtx.drawImage(drawSource, 0, 0, tw, th);
+          const dataUrl = peerRecord.fallbackCanvas.toDataURL(
+            'image/jpeg',
+            FALLBACK_JPEG_QUALITY,
+          );
+          const commaIdx = dataUrl.indexOf(',');
+          const jpeg = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : '';
+          if (jpeg && jpeg.length < 900_000) {
+            peerRecord.fallbackSeq += 1;
+            peerRecord.fallbackLastSentAt = Date.now();
+            peerRecord.ws.send(
+              JSON.stringify({
+                type: 'relay-frame',
+                sessionId: peerRecord.sessionId,
+                seq: peerRecord.fallbackSeq,
+                jpeg,
+                w: tw,
+                h: th,
+              }),
+            );
+          }
+        } catch {
+          // Ignore transient draw/encode errors
+        }
+      }, FALLBACK_FRAME_INTERVAL_MS);
+    };
+
+    const handleHostControlCommand = async (
+      peerRecord: ActiveHostPeer,
+      cmd: Record<string, unknown>,
+    ) => {
+      const api = window.naveasy;
+      if (!api) return;
+      const sid = peerRecord.sessionId;
+
+      if (cmd.t === 'refresh-displays') {
+        try {
+          const latestDisplays = await api.remoteListDisplays();
+          peerRecord.lastDisplays = latestDisplays;
+          sendHostMeta(peerRecord, {
+            type: 'displays',
+            displays: latestDisplays,
+            activeSourceId: peerRecord.activeSourceId,
+            independentCursor: independentCursorRef.current,
+          });
+        } catch {}
+        return;
+      }
+
+      if (cmd.t === 'cursor-mode' && typeof cmd.independent === 'boolean') {
+        try {
+          const next = await api.remoteUpdateConfig({
+            independentCursor: cmd.independent,
+          });
+          setRemoteState(next);
+        } catch {}
+        return;
+      }
+
+      if (cmd.t === 'nav' && peerRecord.activeSourceId.startsWith('parallel:')) {
+        try {
+          const action =
+            cmd.action === 'back' ||
+            cmd.action === 'forward' ||
+            cmd.action === 'reload'
+              ? ({ type: cmd.action } as const)
+              : typeof cmd.url === 'string'
+                ? ({ type: 'url', url: cmd.url } as const)
+                : null;
+          if (action) {
+            const navRes = await api.remoteParallelNavigate(
+              sid,
+              peerRecord.activeSourceId,
+              action,
+            );
+            if (navRes?.url) {
+              peerRecord.lastParallelUrl = navRes.url;
+              sendHostMeta(peerRecord, {
+                type: 'parallel-meta',
+                sourceId: peerRecord.activeSourceId,
+                url: navRes.url,
+              });
+            }
+          }
+        } catch {}
+        return;
+      }
+
+      if (cmd.t === 'display' && typeof cmd.sourceId === 'string') {
+        const targetSourceId = cmd.sourceId;
+        try {
+          const sender = peerRecord.pc
+            .getSenders()
+            .find((s) => s.track && s.track.kind === 'video');
+
+          if (targetSourceId.startsWith('parallel:')) {
+            const started = await api.remoteStartParallelStream(
+              sid,
+              targetSourceId,
+            );
+            if (!started?.ok) return;
+            const canvas = document.createElement('canvas');
+            canvas.width = started.width || 1280;
+            canvas.height = started.height || 720;
+            const ctx = canvas.getContext('2d');
+            if (ctx) {
+              ctx.fillStyle = '#111317';
+              ctx.fillRect(0, 0, canvas.width, canvas.height);
+            }
+            const nextStream = canvas.captureStream(25);
+            const nextTrack = nextStream.getVideoTracks()[0];
+            if (nextTrack) {
+              peerRecord.parallelCanvas = canvas;
+              peerRecord.parallelCtx = ctx;
+              peerRecord.parallelDecoding = false;
+              peerRecord.activeSourceId = targetSourceId;
+              peerRecord.lastParallelUrl = started.url || '';
+              if (sender) {
+                await sender.replaceTrack(nextTrack).catch(() => {});
+              }
+              peerRecord.stream?.getTracks().forEach((t) => t.stop());
+              peerRecord.stream = nextStream;
+              const latestDisplays = await api.remoteListDisplays();
+              peerRecord.lastDisplays = latestDisplays;
+              sendHostMeta(peerRecord, {
+                type: 'displays',
+                displays: latestDisplays,
+                activeSourceId: targetSourceId,
+                independentCursor: independentCursorRef.current,
+              });
+              if (started.url) {
+                sendHostMeta(peerRecord, {
+                  type: 'parallel-meta',
+                  sourceId: targetSourceId,
+                  url: started.url,
+                  title: started.title || '',
+                });
+              }
+            }
+            return;
+          }
+
+          // Switching to physical monitor
+          await api.remoteStopParallelStream(sid).catch(() => {});
+          peerRecord.parallelCanvas = null;
+          peerRecord.parallelCtx = null;
+          peerRecord.parallelDecoding = false;
+          const nextStream = await captureDesktopDisplayStream(targetSourceId);
+          const nextTrack = nextStream.getVideoTracks()[0];
+          if (nextTrack) {
+            if (sender) {
+              await sender.replaceTrack(nextTrack).catch(() => {});
+            }
+            peerRecord.stream?.getTracks().forEach((t) => t.stop());
+            peerRecord.stream = nextStream;
+            peerRecord.activeSourceId = targetSourceId;
+            if (peerRecord.fallbackVideoEl) {
+              peerRecord.fallbackVideoEl.srcObject = nextStream;
+              void peerRecord.fallbackVideoEl.play().catch(() => {});
+            }
+            const latestDisplays = await api.remoteListDisplays();
+            peerRecord.lastDisplays = latestDisplays;
+            sendHostMeta(peerRecord, {
+              type: 'displays',
+              displays: latestDisplays,
+              activeSourceId: targetSourceId,
+              independentCursor: independentCursorRef.current,
+            });
+          }
+        } catch {
+          // Keep current display track on capture error
+        }
+        return;
+      }
+
+      if (cmd.t === 'clip-set' && typeof cmd.s === 'string') {
+        void api.remoteWriteClipboard(sid, cmd.s).catch(() => {});
+        return;
+      }
+
+      void api
+        .remoteInjectInput(
+          sid,
+          peerRecord.activeSourceId,
+          cmd as unknown as RemoteInputEvent,
+        )
+        .catch(() => {});
+    };
+
     const connectHost = () => {
       if (cancelled) return;
+      if (reconnectTimerRef.current !== null) {
+        window.clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
       setRelayStatus('connecting');
       setRelayError(null);
 
@@ -368,7 +779,7 @@ export function useRemoteAccess(options: {
       hostWsRef.current = ws;
 
       ws.onopen = () => {
-        if (cancelled) return;
+        if (cancelled || hostWsRef.current !== ws) return;
         retryDelayMs = 2500;
         ws.send(
           JSON.stringify({
@@ -380,7 +791,7 @@ export function useRemoteAccess(options: {
       };
 
       ws.onmessage = async (ev) => {
-        if (cancelled) return;
+        if (cancelled || hostWsRef.current !== ws) return;
         let msg: Record<string, unknown>;
         try {
           msg = JSON.parse(String(ev.data)) as Record<string, unknown>;
@@ -449,10 +860,26 @@ export function useRemoteAccess(options: {
 
             const peerRecord: ActiveHostPeer = {
               sessionId: sid,
+              ws,
               pc,
               dc: null,
               stream,
               activeSourceId: primary.sourceId,
+              lastDisplays: displays,
+              offerSent: false,
+              remoteDescSet: false,
+              pendingLocalIce: [],
+              pendingRemoteIce: [],
+              disconnectTimer: null,
+              iceFallbackTimer: null,
+              wsFallbackActive: false,
+              fallbackLoopTimer: null,
+              fallbackVideoEl: null,
+              fallbackCanvas: null,
+              fallbackCtx: null,
+              fallbackSeq: 0,
+              fallbackAckSeq: 0,
+              fallbackLastSentAt: 0,
               parallelCanvas: null,
               parallelCtx: null,
               parallelDecoding: false,
@@ -466,14 +893,25 @@ export function useRemoteAccess(options: {
             peerRecord.dc = dc;
 
             dc.onopen = () => {
-              dc.send(
-                JSON.stringify({
-                  type: 'displays',
-                  displays,
-                  activeSourceId: peerRecord.activeSourceId,
-                  independentCursor: independentCursorRef.current,
-                }),
-              );
+              if (peerRecord.iceFallbackTimer !== null) {
+                window.clearTimeout(peerRecord.iceFallbackTimer);
+                peerRecord.iceFallbackTimer = null;
+              }
+              if (
+                peerRecord.wsFallbackActive &&
+                pc.connectionState === 'connected'
+              ) {
+                stopPeerFallbackLoop(peerRecord);
+                try {
+                  dc.send(JSON.stringify({ type: 'transport-webrtc' }));
+                } catch {}
+              }
+              sendHostMeta(peerRecord, {
+                type: 'displays',
+                displays: peerRecord.lastDisplays,
+                activeSourceId: peerRecord.activeSourceId,
+                independentCursor: independentCursorRef.current,
+              });
             };
 
             dc.onmessage = async (dcEv) => {
@@ -483,188 +921,98 @@ export function useRemoteAccess(options: {
               } catch {
                 return;
               }
-
-              if (cmd.t === 'refresh-displays') {
-                try {
-                  const latestDisplays = await api.remoteListDisplays();
-                  dc.send(
-                    JSON.stringify({
-                      type: 'displays',
-                      displays: latestDisplays,
-                      activeSourceId: peerRecord.activeSourceId,
-                      independentCursor: independentCursorRef.current,
-                    }),
-                  );
-                } catch {}
-                return;
-              }
-
-              if (cmd.t === 'cursor-mode' && typeof cmd.independent === 'boolean') {
-                try {
-                  const next = await api.remoteUpdateConfig({
-                    independentCursor: cmd.independent,
-                  });
-                  setRemoteState(next);
-                } catch {}
-                return;
-              }
-
-              if (cmd.t === 'nav' && peerRecord.activeSourceId.startsWith('parallel:')) {
-                try {
-                  const action =
-                    cmd.action === 'back' ||
-                    cmd.action === 'forward' ||
-                    cmd.action === 'reload'
-                      ? ({ type: cmd.action } as const)
-                      : typeof cmd.url === 'string'
-                        ? ({ type: 'url', url: cmd.url } as const)
-                        : null;
-                  if (action) {
-                    const navRes = await api.remoteParallelNavigate(
-                      sid,
-                      peerRecord.activeSourceId,
-                      action,
-                    );
-                    if (navRes?.url && dc.readyState === 'open') {
-                      peerRecord.lastParallelUrl = navRes.url;
-                      dc.send(
-                        JSON.stringify({
-                          type: 'parallel-meta',
-                          sourceId: peerRecord.activeSourceId,
-                          url: navRes.url,
-                        }),
-                      );
-                    }
-                  }
-                } catch {}
-                return;
-              }
-
-              if (cmd.t === 'display' && typeof cmd.sourceId === 'string') {
-                const targetSourceId = cmd.sourceId;
-                try {
-                  const sender = pc
-                    .getSenders()
-                    .find((s) => s.track && s.track.kind === 'video');
-                  if (!sender) return;
-
-                  if (targetSourceId.startsWith('parallel:')) {
-                    const started = await api.remoteStartParallelStream(
-                      sid,
-                      targetSourceId,
-                    );
-                    if (!started?.ok) return;
-                    const canvas = document.createElement('canvas');
-                    canvas.width = started.width || 1280;
-                    canvas.height = started.height || 720;
-                    const ctx = canvas.getContext('2d');
-                    if (ctx) {
-                      ctx.fillStyle = '#111317';
-                      ctx.fillRect(0, 0, canvas.width, canvas.height);
-                    }
-                    const nextStream = canvas.captureStream(25);
-                    const nextTrack = nextStream.getVideoTracks()[0];
-                    if (nextTrack) {
-                      peerRecord.parallelCanvas = canvas;
-                      peerRecord.parallelCtx = ctx;
-                      peerRecord.parallelDecoding = false;
-                      peerRecord.activeSourceId = targetSourceId;
-                      peerRecord.lastParallelUrl = started.url || '';
-                      await sender.replaceTrack(nextTrack);
-                      peerRecord.stream?.getTracks().forEach((t) => t.stop());
-                      peerRecord.stream = nextStream;
-                      const latestDisplays = await api.remoteListDisplays();
-                      if (dc.readyState === 'open') {
-                        dc.send(
-                          JSON.stringify({
-                            type: 'displays',
-                            displays: latestDisplays,
-                            activeSourceId: targetSourceId,
-                            independentCursor: independentCursorRef.current,
-                          }),
-                        );
-                        if (started.url) {
-                          dc.send(
-                            JSON.stringify({
-                              type: 'parallel-meta',
-                              sourceId: targetSourceId,
-                              url: started.url,
-                              title: started.title || '',
-                            }),
-                          );
-                        }
-                      }
-                    }
-                    return;
-                  }
-
-                  // Switching to physical monitor
-                  await api.remoteStopParallelStream(sid).catch(() => {});
-                  peerRecord.parallelCanvas = null;
-                  peerRecord.parallelCtx = null;
-                  peerRecord.parallelDecoding = false;
-                  const nextStream = await captureDesktopDisplayStream(
-                    targetSourceId,
-                  );
-                  const nextTrack = nextStream.getVideoTracks()[0];
-                  if (nextTrack) {
-                    await sender.replaceTrack(nextTrack);
-                    peerRecord.stream?.getTracks().forEach((t) => t.stop());
-                    peerRecord.stream = nextStream;
-                    peerRecord.activeSourceId = targetSourceId;
-                    if (dc.readyState === 'open') {
-                      const latestDisplays = await api.remoteListDisplays();
-                      dc.send(
-                        JSON.stringify({
-                          type: 'displays',
-                          displays: latestDisplays,
-                          activeSourceId: targetSourceId,
-                          independentCursor: independentCursorRef.current,
-                        }),
-                      );
-                    }
-                  }
-                } catch {
-                  // Keep current display track on capture error
-                }
-                return;
-              }
-
-              if (cmd.t === 'clip-set' && typeof cmd.s === 'string') {
-                void api.remoteWriteClipboard(sid, cmd.s).catch(() => {});
-                return;
-              }
-
-              void api
-                .remoteInjectInput(
-                  sid,
-                  peerRecord.activeSourceId,
-                  cmd as unknown as RemoteInputEvent,
-                )
-                .catch(() => {});
+              await handleHostControlCommand(peerRecord, cmd);
             };
 
             pc.onicecandidate = (e) => {
-              if (e.candidate && ws.readyState === WebSocket.OPEN) {
+              if (!e.candidate) return;
+              const cand = e.candidate.toJSON();
+              if (!peerRecord.offerSent) {
+                peerRecord.pendingLocalIce.push(cand);
+                return;
+              }
+              if (ws.readyState === WebSocket.OPEN) {
                 ws.send(
                   JSON.stringify({
                     type: 'rtc-ice',
                     sessionId: sid,
-                    candidate: e.candidate,
+                    candidate: cand,
                   }),
                 );
               }
             };
 
-            pc.onconnectionstatechange = () => {
+            const handleWebRtcHealthChange = () => {
+              if (!hostPeersRef.current.has(sid)) return;
+              const connState = pc.connectionState;
+              const iceState = pc.iceConnectionState;
+
               if (
-                pc.connectionState === 'failed' ||
-                pc.connectionState === 'closed' ||
-                pc.connectionState === 'disconnected'
+                connState === 'connected' ||
+                iceState === 'connected' ||
+                iceState === 'completed'
               ) {
+                if (peerRecord.disconnectTimer !== null) {
+                  window.clearTimeout(peerRecord.disconnectTimer);
+                  peerRecord.disconnectTimer = null;
+                }
+                if (peerRecord.iceFallbackTimer !== null) {
+                  window.clearTimeout(peerRecord.iceFallbackTimer);
+                  peerRecord.iceFallbackTimer = null;
+                }
+                if (
+                  peerRecord.wsFallbackActive &&
+                  connState === 'connected' &&
+                  peerRecord.dc?.readyState === 'open'
+                ) {
+                  stopPeerFallbackLoop(peerRecord);
+                  try {
+                    peerRecord.dc.send(
+                      JSON.stringify({ type: 'transport-webrtc' }),
+                    );
+                  } catch {}
+                }
+                return;
+              }
+
+              if (connState === 'failed' || iceState === 'failed') {
+                if (ws.readyState === WebSocket.OPEN) {
+                  activateHostWsFallback(peerRecord);
+                } else {
+                  teardownHostPeer(sid);
+                }
+                return;
+              }
+
+              if (connState === 'disconnected' || iceState === 'disconnected') {
+                if (peerRecord.wsFallbackActive) return;
+                if (peerRecord.disconnectTimer === null) {
+                  peerRecord.disconnectTimer = window.setTimeout(() => {
+                    peerRecord.disconnectTimer = null;
+                    if (!hostPeersRef.current.has(sid)) return;
+                    if (
+                      pc.connectionState !== 'connected' &&
+                      pc.iceConnectionState !== 'connected' &&
+                      pc.iceConnectionState !== 'completed'
+                    ) {
+                      if (ws.readyState === WebSocket.OPEN) {
+                        activateHostWsFallback(peerRecord);
+                      } else {
+                        teardownHostPeer(sid);
+                      }
+                    }
+                  }, WEBRTC_DISCONNECT_GRACE_MS);
+                }
+                return;
+              }
+
+              if (connState === 'closed' && !peerRecord.wsFallbackActive) {
                 teardownHostPeer(sid);
               }
             };
+
+            pc.onconnectionstatechange = handleWebRtcHealthChange;
+            pc.oniceconnectionstatechange = handleWebRtcHealthChange;
 
             const offer = await pc.createOffer();
             await pc.setLocalDescription(offer);
@@ -675,6 +1023,35 @@ export function useRemoteAccess(options: {
                 sdp: pc.localDescription,
               }),
             );
+            peerRecord.offerSent = true;
+
+            // Flush any local ICE candidates gathered while setLocalDescription was running
+            while (peerRecord.pendingLocalIce.length > 0) {
+              const cand = peerRecord.pendingLocalIce.shift();
+              if (cand && ws.readyState === WebSocket.OPEN) {
+                ws.send(
+                  JSON.stringify({
+                    type: 'rtc-ice',
+                    sessionId: sid,
+                    candidate: cand,
+                  }),
+                );
+              }
+            }
+
+            // If P2P ICE hasn't connected within timeout (e.g. strict NAT / 4G without TURN),
+            // automatically switch to WSS Relay fallback so viewer never stalls on black screen.
+            peerRecord.iceFallbackTimer = window.setTimeout(() => {
+              peerRecord.iceFallbackTimer = null;
+              if (!hostPeersRef.current.has(sid)) return;
+              if (
+                pc.connectionState !== 'connected' &&
+                pc.iceConnectionState !== 'connected' &&
+                pc.iceConnectionState !== 'completed'
+              ) {
+                activateHostWsFallback(peerRecord);
+              }
+            }, HOST_ICE_FALLBACK_TIMEOUT_MS);
           } catch (err) {
             teardownHostPeer(sid);
             ws.send(
@@ -698,6 +1075,15 @@ export function useRemoteAccess(options: {
               await peer.pc.setRemoteDescription(
                 new RTCSessionDescription(msg.sdp as RTCSessionDescriptionInit),
               );
+              peer.remoteDescSet = true;
+              while (peer.pendingRemoteIce.length > 0) {
+                const cand = peer.pendingRemoteIce.shift();
+                if (cand) {
+                  try {
+                    await peer.pc.addIceCandidate(new RTCIceCandidate(cand));
+                  } catch {}
+                }
+              }
             } catch {}
           }
           return;
@@ -706,11 +1092,53 @@ export function useRemoteAccess(options: {
         if (msg.type === 'rtc-ice' && typeof msg.sessionId === 'string') {
           const peer = hostPeersRef.current.get(msg.sessionId);
           if (peer && msg.candidate) {
-            try {
-              await peer.pc.addIceCandidate(
-                new RTCIceCandidate(msg.candidate as RTCIceCandidateInit),
-              );
-            } catch {}
+            const candInit = msg.candidate as RTCIceCandidateInit;
+            if (!peer.remoteDescSet) {
+              peer.pendingRemoteIce.push(candInit);
+            } else {
+              try {
+                await peer.pc.addIceCandidate(new RTCIceCandidate(candInit));
+              } catch {}
+            }
+          }
+          return;
+        }
+
+        if (
+          msg.type === 'relay-fallback-request' &&
+          typeof msg.sessionId === 'string'
+        ) {
+          const peer = hostPeersRef.current.get(msg.sessionId);
+          if (peer) {
+            activateHostWsFallback(peer);
+          }
+          return;
+        }
+
+        if (
+          msg.type === 'relay-frame-ack' &&
+          typeof msg.sessionId === 'string' &&
+          typeof msg.seq === 'number'
+        ) {
+          const peer = hostPeersRef.current.get(msg.sessionId);
+          if (peer && msg.seq > peer.fallbackAckSeq) {
+            peer.fallbackAckSeq = msg.seq;
+          }
+          return;
+        }
+
+        if (
+          msg.type === 'relay-control' &&
+          typeof msg.sessionId === 'string' &&
+          msg.payload &&
+          typeof msg.payload === 'object'
+        ) {
+          const peer = hostPeersRef.current.get(msg.sessionId);
+          if (peer) {
+            await handleHostControlCommand(
+              peer,
+              msg.payload as Record<string, unknown>,
+            );
           }
           return;
         }
@@ -721,14 +1149,28 @@ export function useRemoteAccess(options: {
       };
 
       ws.onerror = () => {
-        if (cancelled) return;
+        if (cancelled || hostWsRef.current !== ws) return;
         setRelayStatus('error');
         setRelayError('Não foi possível conectar ao servidor relay.');
       };
 
-      ws.onclose = () => {
-        if (cancelled) return;
-        if (hostWsRef.current === ws) hostWsRef.current = null;
+      ws.onclose = (ev) => {
+        if (cancelled || hostWsRef.current !== ws) return;
+        hostWsRef.current = null;
+        teardownAllHostPeers();
+
+        // Stop ping-pong reconnect loop if another NavEasy instance took over the same deviceId
+        if (
+          ev.code === 4001 ||
+          (typeof ev.reason === 'string' && /replaced/i.test(ev.reason))
+        ) {
+          setRelayStatus('error');
+          setRelayError(
+            'Outra instância do NavEasy (ou outro PC) conectou com o mesmo ID. Feche a janela duplicada ou clique em "Gerar novo ID".',
+          );
+          return;
+        }
+
         setRelayStatus('connecting');
         reconnectTimerRef.current = window.setTimeout(() => {
           retryDelayMs = Math.min(15000, Math.round(retryDelayMs * 1.5));
@@ -755,6 +1197,7 @@ export function useRemoteAccess(options: {
     };
   }, [
     isElectronBridge,
+    reconnectNonce,
     remoteState.deviceId,
     remoteState.deviceName,
     remoteState.hasPassword,
@@ -767,6 +1210,14 @@ export function useRemoteAccess(options: {
 
   // Controller Viewer teardown
   const disconnectViewer = useCallback((notifyMessage?: string) => {
+    if (viewerFallbackTimerRef.current !== null) {
+      window.clearTimeout(viewerFallbackTimerRef.current);
+      viewerFallbackTimerRef.current = null;
+    }
+    if (viewerDisconnectTimerRef.current !== null) {
+      window.clearTimeout(viewerDisconnectTimerRef.current);
+      viewerDisconnectTimerRef.current = null;
+    }
     const ws = viewerWsRef.current;
     const sid = viewerSessionIdRef.current;
     if (ws && ws.readyState === WebSocket.OPEN && sid) {
@@ -787,6 +1238,9 @@ export function useRemoteAccess(options: {
     viewerPcRef.current = null;
     viewerWsRef.current = null;
     viewerSessionIdRef.current = null;
+    viewerFallbackActiveRef.current = false;
+    viewerHasFrameRef.current = false;
+    lastViewerFallbackFrameRef.current = null;
     setViewerSession(null);
     if (notifyMessage) {
       setViewerError(notifyMessage);
@@ -804,6 +1258,20 @@ export function useRemoteAccess(options: {
     if (dc && dc.readyState === 'open') {
       try {
         dc.send(JSON.stringify(payload));
+        return;
+      } catch {}
+    }
+    const ws = viewerWsRef.current;
+    const sid = viewerSessionIdRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN && sid) {
+      try {
+        ws.send(
+          JSON.stringify({
+            type: 'relay-control',
+            sessionId: sid,
+            payload,
+          }),
+        );
       } catch {}
     }
   }, []);
@@ -837,6 +1305,8 @@ export function useRemoteAccess(options: {
         hostName: cleanId,
         relayUrl: targetRelay,
         status: 'connecting',
+        transport: 'webrtc',
+        statusMessage: 'Conectando ao servidor relay...',
         stream: null,
         displays: [],
         activeSourceId: '',
@@ -850,6 +1320,11 @@ export function useRemoteAccess(options: {
 
       return new Promise<boolean>((resolve) => {
         let settled = false;
+        let remoteDescSet = false;
+        let answerSent = false;
+        const pendingRemoteIce: RTCIceCandidateInit[] = [];
+        const pendingLocalIce: RTCIceCandidateInit[] = [];
+
         const finish = (ok: boolean, errMsg?: string) => {
           if (settled) return;
           settled = true;
@@ -859,7 +1334,85 @@ export function useRemoteAccess(options: {
           resolve(ok);
         };
 
+        const applyControlMeta = (data: {
+          type?: string;
+          displays?: RemoteDisplayInfo[];
+          activeSourceId?: string;
+          independentCursor?: boolean;
+          independent?: boolean;
+          url?: string;
+        }) => {
+          if (data.type === 'transport-webrtc') {
+            viewerFallbackActiveRef.current = false;
+            setViewerSession((prev) =>
+              prev ? { ...prev, transport: 'webrtc' } : prev,
+            );
+            return;
+          }
+          if (data.type === 'displays' && Array.isArray(data.displays)) {
+            const activeObj = data.displays.find(
+              (d) => d.sourceId === data.activeSourceId,
+            );
+            setViewerSession((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    displays: data.displays ?? [],
+                    activeSourceId: data.activeSourceId ?? '',
+                    ...(typeof data.independentCursor === 'boolean'
+                      ? { independentCursor: data.independentCursor }
+                      : {}),
+                    parallelUrl: activeObj?.url || prev.parallelUrl,
+                  }
+                : prev,
+            );
+          } else if (
+            data.type === 'cursor-mode' &&
+            typeof data.independent === 'boolean'
+          ) {
+            setViewerSession((prev) =>
+              prev
+                ? { ...prev, independentCursor: Boolean(data.independent) }
+                : prev,
+            );
+          } else if (
+            data.type === 'parallel-meta' &&
+            typeof data.url === 'string'
+          ) {
+            setViewerSession((prev) =>
+              prev ? { ...prev, parallelUrl: data.url ?? '' } : prev,
+            );
+          }
+        };
+
+        const requestViewerWsFallback = () => {
+          if (viewerFallbackActiveRef.current) return;
+          if (
+            ws.readyState === WebSocket.OPEN &&
+            viewerSessionIdRef.current
+          ) {
+            setViewerSession((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    statusMessage:
+                      'Conexão direta bloqueada pela rede — ativando modo Relay automático...',
+                  }
+                : prev,
+            );
+            try {
+              ws.send(
+                JSON.stringify({
+                  type: 'relay-fallback-request',
+                  sessionId: viewerSessionIdRef.current,
+                }),
+              );
+            } catch {}
+          }
+        };
+
         ws.onopen = () => {
+          if (viewerWsRef.current !== ws) return;
           ws.send(
             JSON.stringify({
               type: 'controller-connect',
@@ -870,6 +1423,7 @@ export function useRemoteAccess(options: {
         };
 
         ws.onmessage = async (ev) => {
+          if (viewerWsRef.current !== ws) return;
           let msg: Record<string, unknown>;
           try {
             msg = JSON.parse(String(ev.data)) as Record<string, unknown>;
@@ -890,6 +1444,7 @@ export function useRemoteAccess(options: {
                     ...prev,
                     hostName: String(msg.hostName || prev.deviceId),
                     status: 'authenticating',
+                    statusMessage: 'Autenticando senha pessoal...',
                   }
                 : prev,
             );
@@ -916,7 +1471,17 @@ export function useRemoteAccess(options: {
           if (msg.type === 'auth-result') {
             if (!msg.ok) {
               finish(false, String(msg.error || 'Senha incorreta.'));
+              return;
             }
+            setViewerSession((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    status: 'negotiating',
+                    statusMessage: 'Autenticado! Iniciando transmissão de tela...',
+                  }
+                : prev,
+            );
             return;
           }
 
@@ -925,8 +1490,13 @@ export function useRemoteAccess(options: {
             viewerPcRef.current = pc;
 
             pc.onicecandidate = (e) => {
+              if (!e.candidate) return;
+              const cand = e.candidate.toJSON();
+              if (!answerSent) {
+                pendingLocalIce.push(cand);
+                return;
+              }
               if (
-                e.candidate &&
                 ws.readyState === WebSocket.OPEN &&
                 viewerSessionIdRef.current
               ) {
@@ -934,7 +1504,7 @@ export function useRemoteAccess(options: {
                   JSON.stringify({
                     type: 'rtc-ice',
                     sessionId: viewerSessionIdRef.current,
-                    candidate: e.candidate,
+                    candidate: cand,
                   }),
                 );
               }
@@ -945,7 +1515,16 @@ export function useRemoteAccess(options: {
               if (mediaStream) {
                 setViewerSession((prev) =>
                   prev
-                    ? { ...prev, status: 'connected', stream: mediaStream }
+                    ? {
+                        ...prev,
+                        status: viewerHasFrameRef.current
+                          ? 'connected'
+                          : 'negotiating',
+                        statusMessage: viewerHasFrameRef.current
+                          ? undefined
+                          : 'Conectando vídeo (P2P)...',
+                        stream: mediaStream,
+                      }
                     : prev,
                 );
                 finish(true);
@@ -965,56 +1544,76 @@ export function useRemoteAccess(options: {
                     independent?: boolean;
                     url?: string;
                   };
-                  if (data.type === 'displays' && Array.isArray(data.displays)) {
-                    const activeObj = data.displays.find(
-                      (d) => d.sourceId === data.activeSourceId,
-                    );
-                    setViewerSession((prev) =>
-                      prev
-                        ? {
-                            ...prev,
-                            displays: data.displays ?? [],
-                            activeSourceId: data.activeSourceId ?? '',
-                            ...(typeof data.independentCursor === 'boolean'
-                              ? { independentCursor: data.independentCursor }
-                              : {}),
-                            parallelUrl: activeObj?.url || prev.parallelUrl,
-                          }
-                        : prev,
-                    );
-                  } else if (
-                    data.type === 'cursor-mode' &&
-                    typeof data.independent === 'boolean'
-                  ) {
-                    setViewerSession((prev) =>
-                      prev
-                        ? { ...prev, independentCursor: Boolean(data.independent) }
-                        : prev,
-                    );
-                  } else if (
-                    data.type === 'parallel-meta' &&
-                    typeof data.url === 'string'
-                  ) {
-                    setViewerSession((prev) =>
-                      prev ? { ...prev, parallelUrl: data.url ?? '' } : prev,
-                    );
-                  }
+                  applyControlMeta(data);
                 } catch {}
               };
             };
 
-            pc.onconnectionstatechange = () => {
+            const handleViewerWebRtcHealth = () => {
+              if (viewerPcRef.current !== pc) return;
+              const connState = pc.connectionState;
+              const iceState = pc.iceConnectionState;
+
               if (
-                pc.connectionState === 'failed' ||
-                pc.connectionState === 'disconnected'
+                connState === 'connected' ||
+                iceState === 'connected' ||
+                iceState === 'completed'
               ) {
-                disconnectViewer('Conexão remota encerrada.');
+                if (viewerDisconnectTimerRef.current !== null) {
+                  window.clearTimeout(viewerDisconnectTimerRef.current);
+                  viewerDisconnectTimerRef.current = null;
+                }
+                return;
+              }
+
+              if (connState === 'failed' || iceState === 'failed') {
+                if (ws.readyState === WebSocket.OPEN) {
+                  requestViewerWsFallback();
+                } else {
+                  disconnectViewer('Conexão remota encerrada.');
+                }
+                return;
+              }
+
+              if (connState === 'disconnected' || iceState === 'disconnected') {
+                if (viewerFallbackActiveRef.current) return;
+                if (viewerDisconnectTimerRef.current === null) {
+                  viewerDisconnectTimerRef.current = window.setTimeout(() => {
+                    viewerDisconnectTimerRef.current = null;
+                    if (viewerPcRef.current !== pc) return;
+                    if (
+                      pc.connectionState !== 'connected' &&
+                      pc.iceConnectionState !== 'connected' &&
+                      pc.iceConnectionState !== 'completed'
+                    ) {
+                      if (ws.readyState === WebSocket.OPEN) {
+                        requestViewerWsFallback();
+                      } else {
+                        disconnectViewer('Conexão remota encerrada.');
+                      }
+                    }
+                  }, WEBRTC_DISCONNECT_GRACE_MS);
+                }
               }
             };
+
+            pc.onconnectionstatechange = handleViewerWebRtcHealth;
+            pc.oniceconnectionstatechange = handleViewerWebRtcHealth;
 
             await pc.setRemoteDescription(
               new RTCSessionDescription(msg.sdp as RTCSessionDescriptionInit),
             );
+            remoteDescSet = true;
+
+            while (pendingRemoteIce.length > 0) {
+              const cand = pendingRemoteIce.shift();
+              if (cand) {
+                try {
+                  await pc.addIceCandidate(new RTCIceCandidate(cand));
+                } catch {}
+              }
+            }
+
             const answer = await pc.createAnswer();
             await pc.setLocalDescription(answer);
             ws.send(
@@ -1024,15 +1623,132 @@ export function useRemoteAccess(options: {
                 sdp: pc.localDescription,
               }),
             );
+            answerSent = true;
+
+            while (pendingLocalIce.length > 0) {
+              const cand = pendingLocalIce.shift();
+              if (
+                cand &&
+                ws.readyState === WebSocket.OPEN &&
+                viewerSessionIdRef.current
+              ) {
+                ws.send(
+                  JSON.stringify({
+                    type: 'rtc-ice',
+                    sessionId: viewerSessionIdRef.current,
+                    candidate: cand,
+                  }),
+                );
+              }
+            }
+
+            // If no real video frame arrives within timeout, automatically ask host for WSS Relay fallback
+            viewerFallbackTimerRef.current = window.setTimeout(() => {
+              viewerFallbackTimerRef.current = null;
+              if (!viewerHasFrameRef.current && viewerWsRef.current === ws) {
+                requestViewerWsFallback();
+              }
+            }, VIEWER_ICE_FALLBACK_TIMEOUT_MS);
+
             return;
           }
 
-          if (msg.type === 'rtc-ice' && msg.candidate && viewerPcRef.current) {
-            try {
-              await viewerPcRef.current.addIceCandidate(
-                new RTCIceCandidate(msg.candidate as RTCIceCandidateInit),
+          if (msg.type === 'rtc-ice' && msg.candidate) {
+            const candInit = msg.candidate as RTCIceCandidateInit;
+            if (!viewerPcRef.current || !remoteDescSet) {
+              pendingRemoteIce.push(candInit);
+            } else {
+              try {
+                await viewerPcRef.current.addIceCandidate(
+                  new RTCIceCandidate(candInit),
+                );
+              } catch {}
+            }
+            return;
+          }
+
+          if (msg.type === 'relay-fallback-start') {
+            viewerFallbackActiveRef.current = true;
+            setViewerSession((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    transport: 'relay',
+                    statusMessage: viewerHasFrameRef.current
+                      ? undefined
+                      : 'Modo Relay ativo — recebendo imagem...',
+                  }
+                : prev,
+            );
+            finish(true);
+            return;
+          }
+
+          if (
+            msg.type === 'relay-frame' &&
+            typeof msg.jpeg === 'string' &&
+            typeof msg.w === 'number' &&
+            typeof msg.h === 'number'
+          ) {
+            viewerFallbackActiveRef.current = true;
+            const frame: RemoteFallbackFrame = {
+              jpeg: msg.jpeg,
+              w: msg.w,
+              h: msg.h,
+            };
+            lastViewerFallbackFrameRef.current = frame;
+            viewerFallbackHandlerRef.current?.(frame);
+            if (!viewerHasFrameRef.current) {
+              viewerHasFrameRef.current = true;
+              if (viewerFallbackTimerRef.current !== null) {
+                window.clearTimeout(viewerFallbackTimerRef.current);
+                viewerFallbackTimerRef.current = null;
+              }
+              setViewerSession((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      status: 'connected',
+                      transport: 'relay',
+                      statusMessage: undefined,
+                    }
+                  : prev,
               );
-            } catch {}
+              finish(true);
+            }
+            if (
+              typeof msg.seq === 'number' &&
+              ws.readyState === WebSocket.OPEN &&
+              viewerSessionIdRef.current
+            ) {
+              try {
+                ws.send(
+                  JSON.stringify({
+                    type: 'relay-frame-ack',
+                    sessionId: viewerSessionIdRef.current,
+                    seq: msg.seq,
+                  }),
+                );
+              } catch {}
+            }
+            return;
+          }
+
+          if (
+            msg.type === 'relay-meta' &&
+            msg.payload &&
+            typeof msg.payload === 'object'
+          ) {
+            applyControlMeta(
+              msg.payload as {
+                type?: string;
+                displays?: RemoteDisplayInfo[];
+                activeSourceId?: string;
+                independentCursor?: boolean;
+                independent?: boolean;
+                url?: string;
+              },
+            );
             return;
           }
 
@@ -1041,9 +1757,15 @@ export function useRemoteAccess(options: {
           }
         };
 
-        ws.onerror = () => finish(false, 'Não foi possível alcançar o servidor relay.');
+        ws.onerror = () =>
+          finish(false, 'Não foi possível alcançar o servidor relay.');
         ws.onclose = () => {
-          if (!settled) finish(false, 'Conexão fechada antes de completar.');
+          if (viewerWsRef.current !== ws) return;
+          if (!settled) {
+            finish(false, 'Conexão fechada antes de completar.');
+          } else {
+            disconnectViewer('Conexão com o servidor relay encerrada.');
+          }
         };
       });
     },
@@ -1052,7 +1774,9 @@ export function useRemoteAccess(options: {
 
   // Config helpers
   const updateRemoteConfig = useCallback(
-    async (patch: RemoteConfigUpdateInput): Promise<RemoteStateSnapshot | null> => {
+    async (
+      patch: RemoteConfigUpdateInput,
+    ): Promise<RemoteStateSnapshot | null> => {
       const api = window.naveasy;
       if (!api?.remoteUpdateConfig) return null;
       try {
@@ -1107,8 +1831,16 @@ export function useRemoteAccess(options: {
 
   const kickAllIncomingSessions = useCallback(() => {
     teardownAllHostPeers();
-    onNotice?.('info', 'Sessões remotas encerradas', 'Todas as conexões ativas foram desconectadas.');
+    onNotice?.(
+      'info',
+      'Sessões remotas encerradas',
+      'Todas as conexões ativas foram desconectadas.',
+    );
   }, [onNotice, teardownAllHostPeers]);
+
+  const reconnectRelay = useCallback(() => {
+    setReconnectNonce((n) => n + 1);
+  }, []);
 
   return {
     remoteState,
@@ -1117,6 +1849,7 @@ export function useRemoteAccess(options: {
     viewerSession,
     viewerError,
     clearViewerError: () => setViewerError(null),
+    reconnectRelay,
     updateRemoteConfig,
     saveRemotePeer,
     removeRemotePeer,
@@ -1127,5 +1860,7 @@ export function useRemoteAccess(options: {
     sendViewerControl,
     sendViewerCombo: (combo: RemoteComboId) =>
       sendViewerControl({ t: 'combo', combo }),
+    markViewerVideoReady,
+    registerViewerFallbackFrameHandler,
   };
 }
