@@ -9,47 +9,57 @@
 /* Teltech Obsidiana — Dark Mode */
 :root,
 html[data-theme="dark"] {
-  --card-bg: #0a0a0c;
-  --card-border: #26262a;
-  --card-halo: radial-gradient(
-    circle at 50% 0%,
-    rgba(255, 255, 255, 0.085) 0%,
-    transparent 65%
+  --card-bg: #050505;
+  --card-bg-image: radial-gradient(
+    ellipse 72% 55% at 50% 10%,
+    rgba(255, 255, 255, 0.06) 0%,
+    rgba(5, 5, 5, 0.98) 76%
   );
+  --card-border: rgba(255, 255, 255, 0.12);
   --card-shadow:
-    0 26px 56px rgba(0, 0, 0, 0.78),
-    0 4px 14px rgba(0, 0, 0, 0.45),
-    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    0 26px 58px rgba(0, 0, 0, 0.82),
+    0 6px 18px rgba(0, 0, 0, 0.5),
+    inset 0 1px 0 rgba(255, 255, 255, 0.09);
   --text-primary: #ffffff;
-  --text-muted: #8a8a93;
-  --endorsement: #a1a1aa;
+  --text-endorsement: #a1a1aa;
+  --hud-text: rgba(255, 255, 255, 0.44);
+  --divider-color: rgba(255, 255, 255, 0.22);
+  --rule-color: rgba(255, 255, 255, 0.34);
   --accent: #ffffff;
-  --accent-glow: rgba(255, 255, 255, 0.35);
-  --badge-bg: #121216;
-  --badge-border: rgba(255, 255, 255, 0.16);
-  --track-bg: #1c1c20;
+  --accent-glow: rgba(255, 255, 255, 0.45);
+  --track-bg: #18181c;
+  --logo-shadow: drop-shadow(0 0 18px rgba(255, 255, 255, 0.16));
+  --ok-color: #10b981;
+  --ok-glow: 0 0 8px rgba(16, 185, 129, 0.72);
 }
 
-/* Teltech Alabastro — Light Mode */
+/* Teltech Alabastro — Upgraded Ceramic / Brushed Platinum Light Mode */
 html[data-theme="light"] {
-  --card-bg: #ffffff;
-  --card-border: #e5e5e7;
-  --card-halo: radial-gradient(
-    circle at 50% 0%,
-    rgba(10, 10, 10, 0.04) 0%,
-    transparent 65%
-  );
+  --card-bg: #f8f8fa;
+  --card-bg-image:
+    radial-gradient(
+      ellipse 70% 60% at 50% 42%,
+      rgba(255, 255, 255, 0.98) 0%,
+      rgba(244, 244, 247, 0.92) 66%,
+      rgba(233, 234, 239, 0.96) 100%
+    );
+  --card-border: rgba(10, 10, 14, 0.14);
   --card-shadow:
-    0 22px 48px rgba(0, 0, 0, 0.14),
-    0 4px 12px rgba(0, 0, 0, 0.07);
-  --text-primary: #0a0a0a;
-  --text-muted: #666666;
-  --endorsement: #52525b;
-  --accent: #0a0a0a;
-  --accent-glow: rgba(10, 10, 10, 0.18);
-  --badge-bg: #0a0a0c;
-  --badge-border: rgba(10, 10, 10, 0.18);
-  --track-bg: #ececef;
+    0 26px 56px rgba(10, 10, 16, 0.18),
+    0 6px 18px rgba(10, 10, 16, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 1),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.65);
+  --text-primary: #09090c;
+  --text-endorsement: #3f3f46;
+  --hud-text: rgba(9, 9, 12, 0.56);
+  --divider-color: rgba(9, 9, 12, 0.2);
+  --rule-color: rgba(9, 9, 12, 0.28);
+  --accent: #09090c;
+  --accent-glow: rgba(9, 9, 12, 0.22);
+  --track-bg: #e2e2e7;
+  --logo-shadow: drop-shadow(0 8px 18px rgba(9, 9, 16, 0.2));
+  --ok-color: #059669;
+  --ok-glow: 0 0 6px rgba(5, 150, 105, 0.45);
 }
 
 html,
@@ -96,26 +106,23 @@ body {
   transition-duration: 130ms;
 }
 
-/* Precision monochrome floating card */
+/* Precision monochrome floating motion card */
 .splash-card {
   position: relative;
-  width: 376px;
-  height: 218px;
-  border-radius: 16px;
+  width: 484px;
+  height: 256px;
+  border-radius: 18px;
   background-color: var(--card-bg);
-  background-image: var(--card-halo);
+  background-image: var(--card-bg-image);
   border: 1px solid var(--card-border);
   box-shadow: var(--card-shadow);
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
   overflow: hidden;
   opacity: 0;
-  transform: translateY(10px) scale(0.96);
+  transform: translateY(8px) scale(0.965);
 }
 
 .splash-stage.is-playing .splash-card {
-  animation: card-enter 380ms cubic-bezier(0.16, 1, 0.3, 1) 0ms forwards;
+  animation: card-enter 320ms cubic-bezier(0.16, 1, 0.3, 1) 0ms forwards;
 }
 
 @keyframes card-enter {
@@ -125,124 +132,38 @@ body {
   }
 }
 
-.splash-body {
-  flex: 1;
+.fx-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+}
+
+/* Architectural HUD Overlay */
+.hud-layer {
+  position: absolute;
+  inset: 0;
+  padding: 18px 22px 20px;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 13px;
-  padding: 24px 28px 16px;
+  justify-content: space-between;
+  pointer-events: none;
+  z-index: 2;
 }
 
-/* Official Teltech Obsidian Emblem Badge */
-.mark-badge {
-  width: 56px;
-  height: 56px;
-  border-radius: 14px;
-  background-color: var(--badge-bg);
-  border: 1px solid var(--badge-border);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.14),
-    0 8px 24px rgba(0, 0, 0, 0.35);
+.hud-row {
   display: flex;
   align-items: center;
-  justify-content: center;
-  opacity: 0;
-  transform: scale(0.84);
+  justify-content: space-between;
+  gap: 12px;
 }
 
-.splash-stage.is-playing .mark-badge {
-  animation: badge-in 420ms cubic-bezier(0.16, 1, 0.3, 1) 60ms forwards;
-}
-
-@keyframes badge-in {
-  to {
-    opacity: 1;
-    transform: scale(1);
-  }
-}
-
-.mark-img {
-  width: 32px;
-  height: 32px;
-  object-fit: contain;
-  opacity: 0;
-  transform: translateY(3px) scale(0.9);
-  filter: drop-shadow(0 0 10px rgba(255, 255, 255, 0.22));
-}
-
-.splash-stage.is-playing .mark-img {
-  animation: symbol-reveal 440ms cubic-bezier(0.16, 1, 0.3, 1) 130ms forwards;
-}
-
-@keyframes symbol-reveal {
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-}
-
-/* Clean wordmark */
-.brand-block {
-  text-align: center;
-}
-
-.brand-title {
-  font-family:
-    'Montserrat',
-    -apple-system,
-    BlinkMacSystemFont,
-    sans-serif;
-  font-size: 23px;
-  font-weight: 800;
-  letter-spacing: -0.03em;
-  line-height: 1.1;
-  color: var(--text-primary);
-  opacity: 0;
-  transform: translateY(6px);
-}
-
-.splash-stage.is-playing .brand-title {
-  animation: fade-up 360ms cubic-bezier(0.16, 1, 0.3, 1) 210ms forwards;
-}
-
-.brand-endorsement {
-  margin-top: 4px;
-  font-family:
-    'JetBrains Mono',
-    'Montserrat',
-    ui-monospace,
-    monospace;
-  font-size: 9.5px;
-  font-weight: 500;
-  letter-spacing: 0.24em;
-  text-transform: uppercase;
-  color: var(--endorsement);
-  opacity: 0;
-  transform: translateY(4px);
-}
-
-.splash-stage.is-playing .brand-endorsement {
-  animation: fade-up 340ms cubic-bezier(0.16, 1, 0.3, 1) 270ms forwards;
-}
-
-.brand-meta {
-  margin-top: 10px;
+.hud-item {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 11px;
-  color: var(--text-muted);
-  opacity: 0;
-  transform: translateY(4px);
-}
-
-.splash-stage.is-playing .brand-meta {
-  animation: fade-up 340ms cubic-bezier(0.16, 1, 0.3, 1) 330ms forwards;
-}
-
-.brand-version {
   font-family:
     'JetBrains Mono',
     'Cascadia Code',
@@ -250,26 +171,168 @@ body {
     SFMono-Regular,
     Consolas,
     monospace;
-  font-size: 10.5px;
+  font-size: 9px;
+  font-weight: 500;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--hud-text);
+  opacity: 0;
+  will-change: opacity;
 }
 
-.meta-dot {
-  opacity: 0.55;
+.hud-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background-color: var(--ok-color);
+  box-shadow: var(--ok-glow);
 }
 
-@keyframes fade-up {
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
+.hud-status-ok {
+  color: var(--ok-color);
+  font-weight: 600;
+}
+
+.brand-version {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Centerpiece Lockup */
+.lockup-root {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.lockup-cluster {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.logo-wrap {
+  position: relative;
+  width: 76px;
+  height: 92px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  will-change: transform, opacity;
+}
+
+.teltech-svg {
+  overflow: visible;
+  filter: var(--logo-shadow);
+}
+
+.blade-group {
+  will-change: transform, opacity;
+}
+
+.lockup-divider {
+  width: 1px;
+  height: 0px;
+  margin: 0;
+  background-color: var(--divider-color);
+  opacity: 0;
+  will-change: height, opacity, margin;
+}
+
+.wordmark-wrap {
+  width: 0px;
+  opacity: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  will-change: width, opacity;
+}
+
+.wordmark-inner {
+  white-space: nowrap;
+  padding-left: 2px;
+  padding-right: 6px;
+}
+
+.wordmark-title {
+  font-family:
+    'Montserrat',
+    -apple-system,
+    BlinkMacSystemFont,
+    sans-serif;
+  font-size: 34px;
+  font-weight: 800;
+  letter-spacing: -0.035em;
+  line-height: 1.02;
+  color: var(--text-primary);
+}
+
+.letter-mask {
+  display: inline-block;
+  overflow: hidden;
+  vertical-align: bottom;
+  padding-bottom: 2px;
+}
+
+.letter-glyph {
+  display: inline-block;
+  transform: translateY(112%);
+  opacity: 0;
+  will-change: transform, opacity;
+}
+
+.wordmark-rule {
+  height: 1px;
+  width: 0%;
+  margin-top: 6px;
+  margin-bottom: 6px;
+  background-color: var(--rule-color);
+}
+
+.wordmark-sub {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-family:
+    'JetBrains Mono',
+    'Montserrat',
+    ui-monospace,
+    monospace;
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.32em;
+  text-transform: uppercase;
+  color: var(--text-endorsement);
+  opacity: 0;
+  transform: translateY(6px);
+  will-change: transform, opacity, letter-spacing;
+}
+
+.sub-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background-color: var(--ok-color);
+  box-shadow: var(--ok-glow);
+  flex-shrink: 0;
 }
 
 /* Minimal hairline progress bar along bottom edge of card */
 .progress-track {
-  width: 100%;
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
   height: 2.5px;
   background-color: var(--track-bg);
   overflow: hidden;
+  z-index: 4;
 }
 
 .progress-fill {
@@ -282,13 +345,7 @@ body {
 
 /* Accessibility: respect OS reduced motion setting */
 @media (prefers-reduced-motion: reduce) {
-  .splash-stage.is-playing .splash-card,
-  .splash-stage.is-playing .mark-badge,
-  .splash-stage.is-playing .mark-img,
-  .splash-stage.is-playing .brand-title,
-  .splash-stage.is-playing .brand-endorsement,
-  .splash-stage.is-playing .brand-meta {
+  .splash-stage.is-playing .splash-card {
     animation-duration: 140ms !important;
-    animation-delay: 0ms !important;
   }
 }

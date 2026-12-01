@@ -1138,8 +1138,8 @@ function openSplashWindow(mode: SplashMode): Promise<void> {
   const splashPreloadPath = path.join(__dirname, '../preload/splash.js');
   // Omit backgroundColor when transparent: true to avoid Windows DWM composition glitches
   const win = new BrowserWindow({
-    width: 460,
-    height: 300,
+    width: 580,
+    height: 340,
     frame: false,
     transparent: true,
     resizable: false,

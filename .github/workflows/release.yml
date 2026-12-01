@@ -53,8 +53,40 @@ jobs:
       - name: Build Electron bundles
         run: npm run build
 
-      - name: Package and publish to GitHub Releases
+      - name: Package Windows installer
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npx electron-builder --win --publish never
+
+      - name: Publish single atomic GitHub Release
+        shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-        run: npx electron-builder --win --publish always
+        run: |
+          $pkgVersion = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $tag = "v$pkgVersion"
+          $exe = "release/NavEasy-$pkgVersion-win-x64.exe"
+          $blockmap = "release/NavEasy-$pkgVersion-win-x64.exe.blockmap"
+          $latest = "release/latest.yml"
+
+          foreach ($f in @($exe, $blockmap, $latest)) {
+            if (-not (Test-Path $f)) {
+              Write-Error "Expected build artifact not found: $f"
+              exit 1
+            }
+          }
+
+          $ErrorActionPreference = 'Continue'
+          gh release view $tag 2>&1 | Out-Null
+          $releaseExists = ($LASTEXITCODE -eq 0)
+
+          if ($releaseExists) {
+            Write-Host "Release $tag already exists; uploading assets with --clobber..."
+            gh release upload $tag $exe $blockmap $latest --clobber
+          } else {
+            Write-Host "Creating single atomic GitHub Release $tag..."
+            gh release create $tag $exe $blockmap $latest --title "NavEasy $tag" --generate-notes --latest
+          }
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }

@@ -18,32 +18,174 @@
       aria-label="Inicializando NavEasy"
     >
       <div class="splash-card">
-        <div class="splash-body">
-          <!-- Official Teltech Geometric Symbol -->
-          <div class="mark-badge" aria-hidden="true">
-            <img
-              class="mark-img"
-              src="./assets/teltech-symbol.png"
-              alt=""
-              width="30"
-              height="30"
-              draggable="false"
-            />
+        <!-- 60fps Particle, Blueprint Grid, Laser Cut & Impact FX Canvas -->
+        <canvas id="fx-canvas" class="fx-canvas" aria-hidden="true"></canvas>
+
+        <!-- Architectural HUD Telemetry Overlay -->
+        <div class="hud-layer" aria-hidden="true">
+          <div class="hud-row">
+            <div id="hud-tl" class="hud-item">
+              <span class="hud-dot"></span>
+              <span>&gt;_ SYS_INIT // TELTECH</span>
+            </div>
+            <div id="hud-tr" class="hud-item hud-mono">
+              <span id="splash-version" class="brand-version">v0.1.0</span>
+            </div>
           </div>
 
-          <!-- Clean NavEasy by Teltech Wordmark -->
-          <div class="brand-block">
-            <div class="brand-title">NavEasy</div>
-            <div class="brand-endorsement">BY TELTECH</div>
-            <div class="brand-meta">
+          <div class="hud-row">
+            <div id="hud-bl" class="hud-item">
               <span id="boot-status" class="boot-status">Iniciando...</span>
-              <span class="meta-dot" aria-hidden="true">·</span>
-              <span id="splash-version" class="brand-version">v0.1.0</span>
+            </div>
+            <div id="hud-br" class="hud-item">
+              <span>STATUS:</span>
+              <span class="hud-status-ok">OPERATIONAL</span>
             </div>
           </div>
         </div>
 
-        <!-- Minimal hairline progress bar -->
+        <!-- Centerpiece Kinetic Lockup (Exact Vector Teltech Blades + Split Wordmark) -->
+        <div class="lockup-root">
+          <div class="lockup-cluster">
+            <div id="logo-wrap" class="logo-wrap" aria-hidden="true">
+              <svg
+                id="teltech-svg"
+                class="teltech-svg"
+                viewBox="0 0 200 240"
+                width="76"
+                height="92"
+                fill="none"
+                xmlns="http://www.w3.org/2000/svg"
+              >
+                <defs>
+                  <!-- Dark Mode Specular Chrome Sheen -->
+                  <linearGradient
+                    id="chrome-sheen"
+                    x1="0%"
+                    y1="0%"
+                    x2="100%"
+                    y2="100%"
+                  >
+                    <stop offset="0%" stop-color="#ffffff" stop-opacity="0" />
+                    <stop offset="38%" stop-color="#ffffff" stop-opacity="0" />
+                    <stop offset="50%" stop-color="#ffffff" stop-opacity="0.96" />
+                    <stop offset="62%" stop-color="#ffffff" stop-opacity="0" />
+                    <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+                  </linearGradient>
+
+                  <!-- Light Mode High-Luster Titanium Sheen over Anodized Black Blades -->
+                  <linearGradient
+                    id="titanium-sheen"
+                    x1="0%"
+                    y1="0%"
+                    x2="100%"
+                    y2="100%"
+                  >
+                    <stop offset="0%" stop-color="#ffffff" stop-opacity="0" />
+                    <stop offset="35%" stop-color="#e4e4e7" stop-opacity="0" />
+                    <stop offset="48%" stop-color="#ffffff" stop-opacity="0.95" />
+                    <stop offset="55%" stop-color="#f4f4f5" stop-opacity="0.72" />
+                    <stop offset="68%" stop-color="#ffffff" stop-opacity="0" />
+                    <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+                  </linearGradient>
+
+                  <!-- Precision Wireframe Glow (Dark Mode) -->
+                  <filter
+                    id="wire-glow"
+                    x="-30%"
+                    y="-30%"
+                    width="160%"
+                    height="160%"
+                  >
+                    <feGaussianBlur stdDeviation="3.0" result="blur" />
+                    <feMerge>
+                      <feMergeNode in="blur" />
+                      <feMergeNode in="SourceGraphic" />
+                    </feMerge>
+                  </filter>
+
+                  <!-- Exact Clipped Silhouette for Diagonal Light Sweep -->
+                  <clipPath id="teltech-blades-clip">
+                    <path
+                      d="M 12.0 10.0 L 188.8 10.4 L 165.2 36.0 L 154.0 40.4 L 137.6 48.8 L 126.0 56.4 L 113.6 66.4 L 100.0 79.6 L 91.2 89.6 L 79.2 106.4 L 73.6 116.4 L 72.8 116.4 L 49.2 97.6 L 58.8 82.4 L 70.8 67.2 L 83.6 54.0 L 102.4 38.8 L 38.4 38.4 L 14.4 14.0 L 11.2 10.4 Z"
+                    />
+                    <path
+                      d="M 157.6 56.8 L 174.0 78.0 L 161.6 85.2 L 148.4 94.4 L 128.8 112.0 L 120.0 122.4 L 111.6 134.4 L 98.0 159.2 L 98.4 160.4 L 105.2 154.8 L 121.2 145.2 L 131.2 140.8 L 144.4 136.4 L 138.8 164.4 L 117.6 175.6 L 98.0 190.4 L 81.6 206.8 L 63.6 230.0 L 64.4 199.2 L 68.0 175.6 L 75.2 150.8 L 85.6 127.2 L 93.6 113.6 L 99.6 105.2 L 110.4 92.4 L 119.2 83.6 L 131.2 73.2 L 140.0 66.8 Z"
+                    />
+                  </clipPath>
+                </defs>
+
+                <!-- Blade 1: Upper Angular "T" Vector -->
+                <g id="blade-1-group" class="blade-group">
+                  <path
+                    id="blade-1-fill"
+                    d="M 12.0 10.0 L 188.8 10.4 L 165.2 36.0 L 154.0 40.4 L 137.6 48.8 L 126.0 56.4 L 113.6 66.4 L 100.0 79.6 L 91.2 89.6 L 79.2 106.4 L 73.6 116.4 L 72.8 116.4 L 49.2 97.6 L 58.8 82.4 L 70.8 67.2 L 83.6 54.0 L 102.4 38.8 L 38.4 38.4 L 14.4 14.0 L 11.2 10.4 Z"
+                    fill="#ffffff"
+                    fill-opacity="0"
+                  />
+                  <path
+                    id="blade-1-stroke"
+                    d="M 12.0 10.0 L 188.8 10.4 L 165.2 36.0 L 154.0 40.4 L 137.6 48.8 L 126.0 56.4 L 113.6 66.4 L 100.0 79.6 L 91.2 89.6 L 79.2 106.4 L 73.6 116.4 L 72.8 116.4 L 49.2 97.6 L 58.8 82.4 L 70.8 67.2 L 83.6 54.0 L 102.4 38.8 L 38.4 38.4 L 14.4 14.0 L 11.2 10.4 Z"
+                    fill="none"
+                    stroke="#ffffff"
+                    stroke-width="2.5"
+                    stroke-linejoin="miter"
+                  />
+                </g>
+
+                <!-- Blade 2: Lower Curved "L" Vector -->
+                <g id="blade-2-group" class="blade-group">
+                  <path
+                    id="blade-2-fill"
+                    d="M 157.6 56.8 L 174.0 78.0 L 161.6 85.2 L 148.4 94.4 L 128.8 112.0 L 120.0 122.4 L 111.6 134.4 L 98.0 159.2 L 98.4 160.4 L 105.2 154.8 L 121.2 145.2 L 131.2 140.8 L 144.4 136.4 L 138.8 164.4 L 117.6 175.6 L 98.0 190.4 L 81.6 206.8 L 63.6 230.0 L 64.4 199.2 L 68.0 175.6 L 75.2 150.8 L 85.6 127.2 L 93.6 113.6 L 99.6 105.2 L 110.4 92.4 L 119.2 83.6 L 131.2 73.2 L 140.0 66.8 Z"
+                    fill="#ffffff"
+                    fill-opacity="0"
+                  />
+                  <path
+                    id="blade-2-stroke"
+                    d="M 157.6 56.8 L 174.0 78.0 L 161.6 85.2 L 148.4 94.4 L 128.8 112.0 L 120.0 122.4 L 111.6 134.4 L 98.0 159.2 L 98.4 160.4 L 105.2 154.8 L 121.2 145.2 L 131.2 140.8 L 144.4 136.4 L 138.8 164.4 L 117.6 175.6 L 98.0 190.4 L 81.6 206.8 L 63.6 230.0 L 64.4 199.2 L 68.0 175.6 L 75.2 150.8 L 85.6 127.2 L 93.6 113.6 L 99.6 105.2 L 110.4 92.4 L 119.2 83.6 L 131.2 73.2 L 140.0 66.8 Z"
+                    fill="none"
+                    stroke="#ffffff"
+                    stroke-width="2.5"
+                    stroke-linejoin="miter"
+                  />
+                </g>
+
+                <!-- Diagonal Metallic Sheen Overlay Clipped to Exact Logo -->
+                <g id="sheen-group" clip-path="url(#teltech-blades-clip)" opacity="0">
+                  <rect
+                    id="sheen-bar"
+                    x="-220"
+                    y="-60"
+                    width="175"
+                    height="360"
+                    transform="rotate(24 100 120)"
+                    fill="url(#chrome-sheen)"
+                  />
+                </g>
+              </svg>
+            </div>
+
+            <!-- Hairline Architectural Divider -->
+            <div id="lockup-divider" class="lockup-divider" aria-hidden="true"></div>
+
+            <!-- Masked Kinetic Wordmark Block -->
+            <div id="wordmark-wrap" class="wordmark-wrap">
+              <div class="wordmark-inner">
+                <div id="wordmark-title" class="wordmark-title" aria-label="NavEasy">
+                  <span class="letter-mask"><span class="letter-glyph">N</span></span><span class="letter-mask"><span class="letter-glyph">a</span></span><span class="letter-mask"><span class="letter-glyph">v</span></span><span class="letter-mask"><span class="letter-glyph">E</span></span><span class="letter-mask"><span class="letter-glyph">a</span></span><span class="letter-mask"><span class="letter-glyph">s</span></span><span class="letter-mask"><span class="letter-glyph">y</span></span>
+                </div>
+                <div id="wordmark-rule" class="wordmark-rule" aria-hidden="true"></div>
+                <div id="wordmark-sub" class="wordmark-sub">
+                  <span class="sub-dot" aria-hidden="true"></span>
+                  <span>BY TELTECH</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Minimal Hairline Progress Bar -->
         <div class="progress-track" aria-hidden="true">
           <div id="progress-fill" class="progress-fill"></div>
         </div>
