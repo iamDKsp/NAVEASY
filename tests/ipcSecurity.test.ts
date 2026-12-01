@@ -954,6 +954,11 @@ describe('IPC Payload Validators (v1 + v2)', () => {
       expect(IPC_CHANNELS.EVENT_DOWNLOADS_CHANGED).toBe('naveasy:event:downloads-changed');
       expect(IPC_CHANNELS.EVENT_SPLASH_PLAY).toBe('naveasy:event:splash-play');
       expect(IPC_CHANNELS.EVENT_SPLASH_MAIN_READY).toBe('naveasy:event:splash-main-ready');
+      expect(IPC_CHANNELS.UPDATE_GET_STATE).toBe('naveasy:update:get-state');
+      expect(IPC_CHANNELS.UPDATE_CHECK).toBe('naveasy:update:check');
+      expect(IPC_CHANNELS.UPDATE_DOWNLOAD).toBe('naveasy:update:download');
+      expect(IPC_CHANNELS.UPDATE_INSTALL).toBe('naveasy:update:install');
+      expect(IPC_CHANNELS.EVENT_UPDATE_STATE).toBe('naveasy:event:update-state');
       for (const channel of channels) {
         expect(channel.startsWith('naveasy:')).toBe(true);
       }

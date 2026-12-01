@@ -6,22 +6,31 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"
     />
-    <title>NavEasy Remote</title>
+    <title>NavEasy Remote — by Teltech</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Montserrat:wght@600;700;800&display=swap"
+      rel="stylesheet"
+    />
     <style>
       :root {
-        --bg-canvas: #111317;
-        --bg-surface: #181b20;
-        --bg-elevated: #21252d;
-        --border: #2b303a;
-        --border-strong: #39404d;
-        --ink: #eff2f6;
-        --ink-muted: #8b94a3;
-        --accent: #4b8bf5;
-        --accent-hover: #3b7be5;
-        --accent-soft: rgba(75, 139, 245, 0.14);
-        --ok: #34d399;
-        --err: #f87171;
-        --err-bg: rgba(248, 113, 113, 0.12);
+        --bg-canvas: #050505;
+        --bg-surface: #0e0e10;
+        --bg-elevated: #1c1c20;
+        --border: #222226;
+        --border-strong: #34343a;
+        --ink: #ffffff;
+        --ink-muted: #8a8a93;
+        --accent: #ffffff;
+        --accent-hover: #e5e5e5;
+        --accent-fg: #050505;
+        --accent-soft: rgba(255, 255, 255, 0.08);
+        --accent-border: rgba(255, 255, 255, 0.26);
+        --ok: #10b981;
+        --ok-text: #34d399;
+        --err: #ff6b6b;
+        --err-bg: rgba(255, 77, 77, 0.12);
       }
 
       * {
@@ -55,49 +64,82 @@
         align-items: center;
         justify-content: center;
         padding: 20px;
+        background-image: radial-gradient(
+          ellipse 65% 45% at 50% 0%,
+          rgba(255, 255, 255, 0.055) 0%,
+          transparent 72%
+        );
       }
 
       .card {
         width: 100%;
-        max-width: 400px;
+        max-width: 408px;
         background: var(--bg-surface);
         border: 1px solid var(--border);
         border-radius: 16px;
         padding: 28px 24px;
-        box-shadow: 0 20px 54px rgba(0, 0, 0, 0.45);
+        box-shadow:
+          0 26px 64px rgba(0, 0, 0, 0.78),
+          inset 0 1px 0 rgba(255, 255, 255, 0.06);
       }
 
       .brand {
         display: flex;
         align-items: center;
         gap: 12px;
-        margin-bottom: 20px;
+        margin-bottom: 22px;
       }
 
       .brand-mark {
-        width: 36px;
-        height: 36px;
-        border-radius: 10px;
-        background: var(--accent);
+        width: 40px;
+        height: 40px;
+        border-radius: 11px;
+        background: #0a0a0c;
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
         display: flex;
         align-items: center;
         justify-content: center;
-        color: #fff;
-        font-weight: 700;
-        font-size: 18px;
-        letter-spacing: -0.02em;
+        flex-shrink: 0;
+      }
+
+      .brand-mark img {
+        width: 24px;
+        height: 24px;
+        object-fit: contain;
+        filter: drop-shadow(0 0 6px rgba(255, 255, 255, 0.22));
+      }
+
+      .brand-title-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
       }
 
       .brand h1 {
+        font-family: 'Montserrat', 'Inter', sans-serif;
         font-size: 17px;
-        font-weight: 600;
-        letter-spacing: -0.01em;
+        font-weight: 800;
+        letter-spacing: -0.02em;
+      }
+
+      .brand-tag {
+        font-family: 'JetBrains Mono', ui-monospace, monospace;
+        font-size: 9px;
+        font-weight: 500;
+        letter-spacing: 0.14em;
+        text-transform: uppercase;
+        color: var(--ink-muted);
+        border: 1px solid var(--border-strong);
+        background: var(--bg-canvas);
+        border-radius: 5px;
+        padding: 1px 5px;
       }
 
       .brand p {
         font-size: 12px;
         color: var(--ink-muted);
-        margin-top: 2px;
+        margin-top: 3px;
       }
 
       label {
@@ -123,34 +165,39 @@
         color: var(--ink);
         font-size: 14px;
         outline: none;
-        transition: border-color 140ms ease;
+        transition: border-color 140ms ease, box-shadow 140ms ease;
       }
 
       input.mono {
-        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
         letter-spacing: 0.06em;
       }
 
       input:focus {
         border-color: var(--accent);
+        box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.12);
       }
 
       button.primary {
         width: 100%;
         background: var(--accent);
-        color: #fff;
+        color: var(--accent-fg);
         border: none;
         border-radius: 10px;
         padding: 11px 16px;
         font-size: 13px;
-        font-weight: 600;
+        font-weight: 700;
         cursor: pointer;
-        transition: background 140ms ease, opacity 140ms ease;
+        transition: background 140ms ease, opacity 140ms ease, transform 100ms ease;
         margin-top: 4px;
       }
 
       button.primary:hover {
         background: var(--accent-hover);
+      }
+
+      button.primary:active {
+        transform: scale(0.99);
       }
 
       button.primary:disabled {
@@ -173,13 +220,13 @@
 
       .status-box.info {
         background: var(--accent-soft);
-        border: 1px solid rgba(75, 139, 245, 0.3);
-        color: #93c5fd;
+        border: 1px solid var(--accent-border);
+        color: var(--ink);
       }
 
       .status-box.error {
         background: var(--err-bg);
-        border: 1px solid rgba(248, 113, 113, 0.35);
+        border: 1px solid rgba(255, 77, 77, 0.35);
         color: var(--err);
       }
 
@@ -197,7 +244,7 @@
         height: 100%;
         width: 100%;
         flex-direction: column;
-        background: #0a0c0f;
+        background: #050505;
       }
 
       #session-view.active {
@@ -270,9 +317,9 @@
       }
 
       .tb-btn.active {
-        border-color: rgba(75, 139, 245, 0.55);
+        border-color: var(--accent-border);
         background: var(--accent-soft);
-        color: #93c5fd;
+        color: var(--ink);
       }
 
       #parallel-bar {
@@ -326,19 +373,19 @@
       }
 
       .transport-tag {
-        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
         font-size: 9px;
         font-weight: 700;
         text-transform: uppercase;
         padding: 1px 5px;
         border-radius: 4px;
-        background: rgba(52, 211, 153, 0.14);
-        color: var(--ok);
+        background: rgba(16, 185, 129, 0.14);
+        color: var(--ok-text);
       }
 
       .transport-tag.relay {
         background: var(--accent-soft);
-        color: #93c5fd;
+        color: var(--ink);
       }
 
       #stage-overlay {
@@ -407,9 +454,18 @@
     <main id="login-view">
       <form class="card" id="connect-form">
         <div class="brand">
-          <div class="brand-mark">N</div>
+          <div class="brand-mark">
+            <img
+              src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAAARRSURBVHhe7ZpbyGZTGMfHaRLJGMqhkJjkQnJhuDAhOaVRLqQkdwg1zUxK5sZ5DBc+ceFwwYUSymmKOy6URE4XTBqSc045NjGG36NHz9Lj/679vl/ffDPvXtv7q1V7r/U8613/511773VasmTGjBkzJgCcC8wBt3ekOzquF5Juq+RpcpuSbpXrTcBVZqYyFo6ZHQ1stUYAzlcNO42ZHQi8GT/wV99StGuHmZ2tbV80gEOAd/sWhPTPX6ptXnTM7FDg/b4EIYm/Ttu6yzCzI4EPpx2EJP5mbeMux8yOAT4pjdgZVNikJL5z2rbdBrACeAJ4PqXNcq9lJT0FPAdsm28QkuhtwGPAWdqmZgAOMLMn4809NgBJ+LdmdidwrNbXFGZ2BvB5EjYiWoT/Cmz0F7DW1RzAFcAf8xUfvWSF1tMkwPVZeC0AqfwL4BKto1n8U5XF11Iq9xfmEVqHY2bLynhfy3oLsKGI0wCU+1R2i/oXgKuBz8LuT+BUtekdMTP7V3gOQMmPvB3+flB/BzgZeCXbh8+nwHK17w0+jU6NHenyKSD+lr9A/R1gLfBbrZ64f1F9eoF/q4EftNEVAb8Aqyr++wKP14Rn/yi728z21DqmBrAUeLur4Um8//Mj4mOu8fo48RKAn33NQuuZGsAD4xof+f7Mn1fxPbHMMdRPhYfNgx4wrWdqAKsniY+ykRcecBrw/STfKH8DOF3rmCqxavRlamRVgK/fqS9wipn9WPOr+ZvZXlrHVDGzPYBHJgkAXqj4Hh8TnUm+/tk7R/17AXDQpO4LfGVmB2c/vwc+GucXZS8Bh2ff3gGcALyVGq0iVmf76DUvTxJvZo/2rst3AeyXv98FfzwqtnOpvPQSDdo96tcEefwPfKNDVuCiUp7sVPzG7NMcPrwFvgaulfzlnl9EZ/Hp/r7s0yzAYWa2j+T987VQ4Un8s9l+UAArs/gchLjeYmb7q99gKNNafd4j73czO0l9BgNwYRI78rkD1qnPoABeU/Gp67+q9sqibnnvbnwpvOvf91VinwWqjwMcBaz3vX8fOGl5M/guUE185I1sb/moEXjG1wzC5n61aYbYR9xeCwDwXR4kAZeVcwgZ4OL/1toQZVSo4iNvbdis8veAiC5B8sWT47TeJvAXV+1QRdxvibW/TSpc7D42s7217ibw73pNWPyrD5XZYKU8B6CfK7/zwcxuUoFxvb1sjY8TH2Vtzgid8lyPEdcpPMqfbvb59xWchRyASML7v/U1jq6hr4rO4oF3unaJmsM3OseJF+F+7yc9l2o9zeLdeFwAkvgPajtETRMLnu91BSCJ9yAtU//miVOlP9UCkMTfpX6DwWd3SWhN/Br1GRS+8akBKPdmdqXaDw7g8hyAdH2N2g4S7+Iq3sxuULvBAtyYAwDcqzaDJk52lm6/WcsHj8/gQvxWPxes5YMHeDg6wHDX+ccRZ3w7Dz0OHuDMZvb0Z8yY8b/lbyRQ43KzbZYnAAAAAElFTkSuQmCC"
+              alt=""
+              aria-hidden="true"
+            />
+          </div>
           <div>
-            <h1>NavEasy Remote</h1>
+            <div class="brand-title-row">
+              <h1>NavEasy Remote</h1>
+              <span class="brand-tag">by Teltech</span>
+            </div>
             <p>Acesso remoto pessoal criptografado (WebRTC)</p>
           </div>
         </div>

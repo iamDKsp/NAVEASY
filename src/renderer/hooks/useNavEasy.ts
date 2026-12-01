@@ -4,6 +4,7 @@ import {
   VIEWPORT_PRESETS,
   type AppPreferences,
   type AppStateSnapshot,
+  type AppUpdateState,
   type BookmarkItem,
   type BrowserTab,
   type ConsoleEntry,
@@ -148,6 +149,22 @@ const PREVIEW_SNAPSHOT: AppStateSnapshot = {
   },
 };
 
+const DEFAULT_UPDATE_STATE: AppUpdateState = {
+  status: 'unsupported',
+  currentVersion: PREVIEW_SNAPSHOT.appVersions.app,
+  availableVersion: null,
+  releaseName: null,
+  releaseDate: null,
+  releaseNotes: null,
+  downloadPercent: null,
+  bytesPerSecond: null,
+  transferredBytes: null,
+  totalBytes: null,
+  checkedAt: null,
+  error: null,
+  isPackaged: false,
+};
+
 function mergeNetworkEntries(
   prev: NetworkEntry[],
   incoming: NetworkEntry[],
@@ -235,6 +252,8 @@ export function useNavEasy() {
   const [history, setHistory] = useState<HistoryItem[]>([]);
   const [downloads, setDownloads] = useState<DownloadItem[]>([]);
   const [appVersions, setAppVersions] = useState(PREVIEW_SNAPSHOT.appVersions);
+  const [updateState, setUpdateState] =
+    useState<AppUpdateState>(DEFAULT_UPDATE_STATE);
   const [windowState, setWindowState] = useState<WindowState>({
     isMaximized: false,
     isFullScreen: false,
@@ -388,6 +407,14 @@ export function useNavEasy() {
           setPreferences(snapshot.preferences);
         }
         setAppVersions(snapshot.appVersions);
+        if (snapshot.updateState) {
+          setUpdateState(snapshot.updateState);
+        } else {
+          setUpdateState((prev) => ({
+            ...prev,
+            currentVersion: snapshot.appVersions.app,
+          }));
+        }
       } catch (err) {
         if (!cancelled) {
           pushNotice(
@@ -562,6 +589,14 @@ export function useNavEasy() {
       );
     }
 
+    if (typeof api.onUpdateStateChanged === 'function') {
+      unsubs.push(
+        api.onUpdateStateChanged((nextUpdateState) => {
+          setUpdateState(nextUpdateState);
+        }),
+      );
+    }
+
     return () => {
       cancelled = true;
       for (const unsub of unsubs) {
@@ -643,6 +678,69 @@ export function useNavEasy() {
         'Erro ao reproduzir animação de abertura',
         err instanceof Error ? err.message : String(err),
       );
+    }
+  }, [pushNotice]);
+
+  // ============================================================================
+  // Auto-Updater Actions
+  // ============================================================================
+
+  const checkForUpdates = useCallback(async (): Promise<AppUpdateState | null> => {
+    const api = window.naveasy;
+    if (!api?.checkForUpdates) {
+      pushNotice(
+        'info',
+        'Atualização automática indisponível no modo preview',
+        'Use a versão instalada (.exe) para receber atualizações do GitHub Releases.',
+      );
+      return null;
+    }
+    try {
+      const next = await api.checkForUpdates();
+      setUpdateState(next);
+      return next;
+    } catch (err) {
+      pushNotice(
+        'error',
+        'Erro ao verificar atualizações',
+        err instanceof Error ? err.message : String(err),
+      );
+      return null;
+    }
+  }, [pushNotice]);
+
+  const downloadUpdate = useCallback(async (): Promise<boolean> => {
+    const api = window.naveasy;
+    if (!api?.downloadUpdate) return false;
+    try {
+      const res = await api.downloadUpdate();
+      if (!res?.ok && res?.error) {
+        pushNotice('error', 'Falha ao baixar atualização', res.error);
+      }
+      return Boolean(res?.ok);
+    } catch (err) {
+      pushNotice(
+        'error',
+        'Falha ao baixar atualização',
+        err instanceof Error ? err.message : String(err),
+      );
+      return false;
+    }
+  }, [pushNotice]);
+
+  const installUpdateAndRestart = useCallback(async (): Promise<boolean> => {
+    const api = window.naveasy;
+    if (!api?.installUpdateAndRestart) return false;
+    try {
+      const res = await api.installUpdateAndRestart();
+      return Boolean(res?.ok);
+    } catch (err) {
+      pushNotice(
+        'error',
+        'Falha ao reiniciar para atualizar',
+        err instanceof Error ? err.message : String(err),
+      );
+      return false;
     }
   }, [pushNotice]);
 
@@ -1869,6 +1967,7 @@ export function useNavEasy() {
     history,
     downloads,
     appVersions,
+    updateState,
     windowState,
     preferences,
     lastMockHit,
@@ -1884,6 +1983,9 @@ export function useNavEasy() {
     closeWindow,
     updatePreferences,
     replaySplash,
+    checkForUpdates,
+    downloadUpdate,
+    installUpdateAndRestart,
     setSearchEngine,
     getOmniboxSuggestions,
     refreshHistory,

@@ -1,17 +1,24 @@
 appId: com.tecfag.naveasy
 productName: NavEasy
-copyright: Copyright © 2026 NavEasy
+copyright: Copyright © 2026 Teltech — NavEasy
 asar: true
 directories:
   output: release
 files:
   - out/**
+  - build/icon.png
   - package.json
   - "!src/**"
   - "!tests/**"
   - "!**/*.map"
 npmRebuild: false
+publish:
+  - provider: github
+    owner: iamDKsp
+    repo: NAVEASY
+    releaseType: release
 win:
+  icon: build/icon.ico
   target:
     - target: nsis
       arch:
@@ -22,6 +29,7 @@ mac:
   target:
     - dmg
 linux:
+  icon: build/icon.png
   category: Development
   target:
     - AppImage
@@ -30,3 +38,6 @@ nsis:
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
+  differentialPackage: true
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico

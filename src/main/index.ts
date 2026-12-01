@@ -76,6 +76,12 @@ import {
   type SplashMode,
   type WindowState,
 } from '../shared/types';
+import { autoUpdater as electronAutoUpdater } from 'electron-updater';
+import {
+  AppUpdateManager,
+  shouldEnableAutoUpdater,
+  type ElectronAutoUpdaterLike,
+} from './autoUpdater';
 import { CdpNetworkManager } from './cdpNetwork';
 import { LocalLanRelayServer } from './localRelay';
 import { MockEngine } from './mockEngine';
@@ -129,6 +135,7 @@ let win32InputController: Win32InputController | null = null;
 let remoteCursorOverlay: RemoteCursorOverlay | null = null;
 let remoteParallelSurface: RemoteParallelSurfaceManager | null = null;
 let localLanRelay: LocalLanRelayServer | null = null;
+let appUpdateManager: AppUpdateManager | null = null;
 let cachedRemoteDisplays: RemoteDisplayInfo[] = [];
 const openWebAppWindows = new Map<string, BrowserWindow>();
 let cleanupListeners: Array<() => void> = [];
@@ -552,7 +559,24 @@ function assertSplashSender(event: IpcMainInvokeEvent): void {
 }
 
 function getThemeBackgroundColor(theme: AppTheme): string {
-  return theme === 'light' ? '#F6F5F1' : '#111317';
+  return theme === 'light' ? '#FAFAFA' : '#050505';
+}
+
+function resolveAppIcon(): Electron.NativeImage | undefined {
+  const candidates = [
+    path.join(app.getAppPath(), 'build', 'icon.png'),
+    path.join(__dirname, '../../build/icon.png'),
+  ];
+  for (const iconPath of candidates) {
+    try {
+      if (!fs.existsSync(iconPath)) continue;
+      const img = nativeImage.createFromPath(iconPath);
+      if (!img.isEmpty()) return img;
+    } catch {
+      // Fall through to next candidate
+    }
+  }
+  return undefined;
 }
 
 function ensurePreferencesStore(): PreferencesStore {
@@ -572,6 +596,40 @@ function ensureRemoteManager(): RemoteManager {
     });
   }
   return remoteManager;
+}
+
+function ensureAppUpdateManager(): AppUpdateManager {
+  if (!appUpdateManager) {
+    let adapter: ElectronAutoUpdaterLike | null = null;
+    if (shouldEnableAutoUpdater(app.isPackaged)) {
+      try {
+        electronAutoUpdater.logger = {
+          info: (...args: unknown[]) =>
+            console.info('[NavEasy AutoUpdate]', ...args),
+          warn: (...args: unknown[]) =>
+            console.warn('[NavEasy AutoUpdate]', ...args),
+          error: (...args: unknown[]) =>
+            console.error('[NavEasy AutoUpdate]', ...args),
+        };
+        adapter = electronAutoUpdater as unknown as ElectronAutoUpdaterLike;
+      } catch (err) {
+        console.error(
+          '[NavEasy AutoUpdate] Failed to initialize electron-updater:',
+          err,
+        );
+        adapter = null;
+      }
+    }
+    appUpdateManager = new AppUpdateManager({
+      currentVersion: app.getVersion(),
+      isPackaged: app.isPackaged,
+      adapter,
+      onBeforeQuitForInstall: () => {
+        closeSplashWindow();
+      },
+    });
+  }
+  return appUpdateManager;
 }
 
 function ensureWin32Input(): Win32InputController {
@@ -1325,6 +1383,7 @@ function registerIpcHandlers(): void {
       bookmarks: bookmarksStore?.list() ?? [],
       installedApps: ensureWebAppManager().list(),
       remoteState: ensureRemoteManager().getPublicState(),
+      updateState: ensureAppUpdateManager().getState(),
       searchEngine: settingsStore?.getSearchEngine() ?? 'google',
       history:
         historyStore?.list({
@@ -2707,6 +2766,23 @@ function registerIpcHandlers(): void {
     return { ok: true };
   });
 
+  // Auto-Updater (GitHub Releases via electron-updater)
+  handle(IPC_CHANNELS.UPDATE_GET_STATE, () => {
+    return ensureAppUpdateManager().getState();
+  });
+
+  handle(IPC_CHANNELS.UPDATE_CHECK, async () => {
+    return ensureAppUpdateManager().checkForUpdates({ manual: true });
+  });
+
+  handle(IPC_CHANNELS.UPDATE_DOWNLOAD, async () => {
+    return ensureAppUpdateManager().downloadUpdate();
+  });
+
+  handle(IPC_CHANNELS.UPDATE_INSTALL, () => {
+    return ensureAppUpdateManager().installAndRestart();
+  });
+
   cleanupListeners.push(() => {
     for (const ch of registeredChannels) {
       ipcMain.removeHandler(ch);
@@ -2747,6 +2823,7 @@ function disposeManagers(): void {
     localLanRelay = null;
   }
   remoteManager?.endAllSessions();
+  appUpdateManager?.stopScheduledChecks();
 
   initialViewportReady = null;
   mockEngine = null;
@@ -2762,6 +2839,7 @@ async function createMainWindow(options?: {
   const showImmediately = options?.showImmediately ?? true;
   const preloadPath = path.join(__dirname, '../preload/index.js');
   const initialTheme = ensurePreferencesStore().get().theme;
+  const appIcon = resolveAppIcon();
 
   mainWindow = new BrowserWindow({
     width: 1480,
@@ -2770,6 +2848,7 @@ async function createMainWindow(options?: {
     minHeight: 680,
     backgroundColor: getThemeBackgroundColor(initialTheme),
     title: 'NavEasy',
+    ...(appIcon ? { icon: appIcon } : {}),
     titleBarStyle: 'hidden',
     autoHideMenuBar: true,
     show: showImmediately,
@@ -2860,6 +2939,7 @@ async function createMainWindow(options?: {
   });
   const activeWebAppManager = ensureWebAppManager();
   const activeRemoteManager = ensureRemoteManager();
+  const activeUpdateManager = ensureAppUpdateManager();
 
   viewportManager = new ViewportManager({
     hostWindow: mainWindow,
@@ -2924,6 +3004,9 @@ async function createMainWindow(options?: {
     activeRemoteManager.onChange((state) => {
       sendToRenderer(IPC_CHANNELS.EVENT_REMOTE_STATE_CHANGED, state);
     }),
+    activeUpdateManager.onChange((state) => {
+      sendToRenderer(IPC_CHANNELS.EVENT_UPDATE_STATE, state);
+    }),
   );
 
   if (typeof cdpNetwork.onConsoleEntry === 'function') {
@@ -2975,6 +3058,8 @@ async function createMainWindow(options?: {
   } else {
     await mainWindow.loadFile(path.join(__dirname, '../renderer/index.html'));
   }
+
+  activeUpdateManager.startScheduledChecks();
 }
 
 const startupStandaloneAppId = parseAppIdArg(process.argv);

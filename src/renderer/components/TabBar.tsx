@@ -1,8 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   AppWindow,
+  CheckCircle2,
   Copy,
   CopyPlus,
+  Download,
   Globe,
   Loader2,
   Minus,
@@ -10,6 +13,8 @@ import {
   Play,
   Plus,
   Radio,
+  RefreshCw,
+  RotateCw,
   Square,
   Sun,
   Volume2,
@@ -18,6 +23,7 @@ import {
 } from 'lucide-react';
 import type {
   AppPreferences,
+  AppUpdateState,
   BrowserTab,
   Profile,
   WindowState,
@@ -35,6 +41,7 @@ export interface TabBarProps {
   remoteOnline: boolean;
   remoteActiveSessions: number;
   appVersion: string;
+  updateState: AppUpdateState;
   onSelectTab: (tabId: string) => void;
   onCreateTab: () => void;
   onCloseTab: (tabId: string) => void;
@@ -46,6 +53,8 @@ export interface TabBarProps {
   onReplaySplash: () => void;
   onOpenWebApps: () => void;
   onOpenRemoteAccess: () => void;
+  onCheckForUpdates: () => void;
+  onInstallUpdate: () => void;
   onOverlayChange: (overlayId: string, open: boolean) => void;
 }
 
@@ -77,6 +86,7 @@ export const TabBar: React.FC<TabBarProps> = ({
   remoteOnline,
   remoteActiveSessions,
   appVersion,
+  updateState,
   onSelectTab,
   onCreateTab,
   onCloseTab,
@@ -88,6 +98,8 @@ export const TabBar: React.FC<TabBarProps> = ({
   onReplaySplash,
   onOpenWebApps,
   onOpenRemoteAccess,
+  onCheckForUpdates,
+  onInstallUpdate,
   onOverlayChange,
 }) => {
   const [brokenFavicons, setBrokenFavicons] = useState<Set<string>>(new Set());
@@ -212,14 +224,25 @@ export const TabBar: React.FC<TabBarProps> = ({
           type="button"
           onClick={() => setMenuOpen(!brandMenuOpen)}
           aria-expanded={brandMenuOpen}
-          aria-label="Menu NavEasy — Aparência e preferências"
+          aria-label="Menu NavEasy — Aparência, atualizações e preferências"
           data-brand-menu-trigger="true"
-          title="Menu NavEasy — Tema e inicialização"
-          className={`flex h-7 w-7 items-center justify-center rounded-lg transition active:scale-95 ${
+          title={
+            updateState.status === 'downloaded'
+              ? `Menu NavEasy — Nova versão v${updateState.availableVersion ?? ''} pronta para instalar`
+              : 'Menu NavEasy — Tema, atualizações e inicialização'
+          }
+          className={`relative flex h-7 w-7 items-center justify-center rounded-lg transition active:scale-95 ${
             brandMenuOpen ? 'ring-2 ring-accent/45' : 'hover:opacity-90'
           }`}
         >
           <BrandMark size="md" />
+          {updateState.status === 'downloaded' && (
+            <span
+              data-update-dot="true"
+              className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-accent ring-2 ring-canvas"
+              aria-hidden="true"
+            />
+          )}
         </button>
 
         {brandMenuOpen && (
@@ -234,14 +257,114 @@ export const TabBar: React.FC<TabBarProps> = ({
                 <div className="flex items-center gap-2.5">
                   <BrandMark size="sm" />
                   <div>
-                    <div className="text-xs font-semibold tracking-tight text-ink">
-                      NavEasy
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-brand text-xs font-bold tracking-tight text-ink">
+                        NavEasy
+                      </span>
+                      <span className="rounded border border-line bg-canvas px-1 py-[1px] font-mono text-[8.5px] font-medium uppercase tracking-[0.14em] text-ink-muted">
+                        by Teltech
+                      </span>
                     </div>
                     <div className="font-mono text-[10px] text-ink-muted">
                       v{appVersion}
                     </div>
                   </div>
                 </div>
+                {updateState.status === 'downloaded' && (
+                  <span className="rounded-md bg-accent-soft px-1.5 py-0.5 font-mono text-[10px] font-semibold text-accent-text">
+                    v{updateState.availableVersion} pronta
+                  </span>
+                )}
+              </div>
+
+              {/* Auto-Update Status & Action */}
+              <div
+                data-update-section="true"
+                className="border-b border-line px-2.5 py-2"
+              >
+                {updateState.status === 'downloaded' ? (
+                  <div className="space-y-1.5">
+                    <button
+                      type="button"
+                      data-update-action="install"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onInstallUpdate();
+                      }}
+                      className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-fg transition hover:bg-accent-hover active:scale-[0.99]"
+                    >
+                      <RotateCw className="h-3.5 w-3.5" />
+                      Reiniciar e atualizar para v{updateState.availableVersion}
+                    </button>
+                    <p className="px-0.5 text-center text-[10px] text-ink-muted">
+                      Ou será instalada automaticamente ao fechar o app.
+                    </p>
+                  </div>
+                ) : updateState.status === 'downloading' ||
+                  updateState.status === 'available' ? (
+                  <div className="space-y-1.5 rounded-lg bg-canvas px-2.5 py-2">
+                    <div className="flex items-center justify-between text-[11px] font-medium text-ink">
+                      <span className="flex items-center gap-1.5">
+                        <Download className="h-3.5 w-3.5 animate-pulse text-accent" />
+                        Baixando v{updateState.availableVersion ?? 'nova'}...
+                      </span>
+                      <span className="font-mono text-[10px] text-ink-muted">
+                        {updateState.downloadPercent ?? 0}%
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-elevated">
+                      <div
+                        className="h-full rounded-full bg-accent transition-all duration-200"
+                        style={{
+                          width: `${Math.max(4, updateState.downloadPercent ?? 0)}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                ) : updateState.status === 'checking' ? (
+                  <div className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-[11px] text-ink-muted">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
+                    <span>Verificando atualizações...</span>
+                  </div>
+                ) : updateState.status === 'unsupported' ? (
+                  <div className="flex items-center justify-between gap-2 rounded-lg px-2 py-1 text-[10px] text-ink-muted">
+                    <span>Atualizações automáticas</span>
+                    <span className="font-mono text-[9.5px] opacity-80">
+                      Ativo no .exe
+                    </span>
+                  </div>
+                ) : (
+                  <div className="space-y-1">
+                    {updateState.status === 'not-available' && (
+                      <div className="flex items-center gap-1.5 px-2 text-[10.5px] text-ok">
+                        <CheckCircle2 className="h-3 w-3 shrink-0" />
+                        <span>Você já está na versão mais recente.</span>
+                      </div>
+                    )}
+                    {updateState.status === 'error' && updateState.error && (
+                      <div className="flex items-start gap-1.5 px-2 text-[10.5px] text-err">
+                        <AlertCircle className="mt-0.5 h-3 w-3 shrink-0" />
+                        <span className="line-clamp-2">{updateState.error}</span>
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      data-update-action="check"
+                      onClick={() => onCheckForUpdates()}
+                      className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium text-ink-secondary transition hover:bg-elevated hover:text-ink"
+                    >
+                      <span className="flex items-center gap-2">
+                        <RefreshCw className="h-3.5 w-3.5 text-ink-muted" />
+                        {updateState.status === 'error'
+                          ? 'Tentar verificar novamente'
+                          : 'Verificar atualizações'}
+                      </span>
+                      <span className="font-mono text-[10px] text-ink-subtle">
+                        GitHub
+                      </span>
+                    </button>
+                  </div>
+                )}
               </div>
 
               {/* Quick Tools (Site as App + NavEasy Remote) */}
@@ -311,7 +434,7 @@ export const TabBar: React.FC<TabBarProps> = ({
                 </button>
               </div>
 
-              {/* Theme Switcher (Theme B Dark / Theme D Light) */}
+              {/* Theme Switcher (Teltech Obsidiana Dark / Teltech Alabastro Light) */}
               <div className="border-b border-line p-2.5">
                 <div className="mb-1.5 px-1 text-[10px] font-semibold uppercase tracking-wider text-ink-muted">
                   Aparência
@@ -375,10 +498,10 @@ export const TabBar: React.FC<TabBarProps> = ({
                     }`}
                   >
                     <span
-                      className={`h-3 w-3 rounded-full bg-white transition-transform ${
+                      className={`h-3 w-3 rounded-full transition-transform ${
                         preferences.splashEnabled
-                          ? 'translate-x-3'
-                          : 'translate-x-0'
+                          ? 'translate-x-3 bg-accent-fg'
+                          : 'translate-x-0 bg-white'
                       }`}
                     />
                   </span>
@@ -414,10 +537,10 @@ export const TabBar: React.FC<TabBarProps> = ({
                     }`}
                   >
                     <span
-                      className={`h-3 w-3 rounded-full bg-white transition-transform ${
+                      className={`h-3 w-3 rounded-full transition-transform ${
                         preferences.splashSound
-                          ? 'translate-x-3'
-                          : 'translate-x-0'
+                          ? 'translate-x-3 bg-accent-fg'
+                          : 'translate-x-0 bg-white'
                       }`}
                     />
                   </span>
@@ -491,7 +614,7 @@ export const TabBar: React.FC<TabBarProps> = ({
                 isClosing ? 'tab-pill-closing' : 'tab-pill-enter'
               } ${
                 isActive
-                  ? 'border-line bg-surface text-ink surface-card'
+                  ? 'border-line-strong bg-surface text-ink teltech-tab-active'
                   : 'border-transparent bg-transparent text-ink-muted hover:bg-elevated/75 hover:text-ink'
               }`}
             >
@@ -598,8 +721,8 @@ export const TabBar: React.FC<TabBarProps> = ({
         }
         title={
           isLight
-            ? 'Mudar para tema escuro (Ardósia)'
-            : 'Mudar para tema claro (Papel)'
+            ? 'Mudar para tema escuro (Teltech Obsidiana)'
+            : 'Mudar para tema claro (Teltech Alabastro)'
         }
         aria-label={isLight ? 'Ativar tema escuro' : 'Ativar tema claro'}
         className="app-no-drag mr-1.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-ink-muted transition hover:bg-elevated hover:text-ink"

@@ -73,11 +73,17 @@ describe('WebAppManager — Site as App (PWA / Windows shortcuts)', () => {
     expect(parseAppIdArg(['NavEasy.exe', '--no-splash'])).toBeNull();
   });
 
-  it('generates a 64x64 BGRA fallback Cobalt tile with white geometric N pixels', () => {
+  it('generates a 64x64 BGRA fallback Teltech Obsidian tile with white geometric N pixels', () => {
     const bgra = createFallbackTileBgra64();
     expect(bgra.length).toBe(64 * 64 * 4);
     // Corner (0,0) should be transparent outside rounded radius
     expect(bgra[3]).toBe(0);
+    // Interior obsidian tile background (x=10, y=32) should be #0A0A0C (BGRA: 0x0C, 0x0A, 0x0A, 0xFF)
+    const bgOffset = (32 * 64 + 10) * 4;
+    expect(bgra[bgOffset]).toBe(0x0c);
+    expect(bgra[bgOffset + 1]).toBe(0x0a);
+    expect(bgra[bgOffset + 2]).toBe(0x0a);
+    expect(bgra[bgOffset + 3]).toBe(0xff);
     // Center of left stem of 'N' (x=20, y=32) should be opaque white
     const stemOffset = (32 * 64 + 20) * 4;
     expect(bgra[stemOffset]).toBe(255);

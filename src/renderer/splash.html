@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:;"
+      content="default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:;"
     />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>NavEasy Splash</title>
@@ -19,30 +19,22 @@
     >
       <div class="splash-card">
         <div class="splash-body">
-          <!-- Geometric NavEasy "N" monogram -->
+          <!-- Official Teltech Geometric Symbol -->
           <div class="mark-badge" aria-hidden="true">
-            <svg
-              class="mark-svg"
-              viewBox="0 0 24 24"
-              width="28"
-              height="28"
-              fill="none"
-              xmlns="http://www.w3.org/2000/svg"
-            >
-              <path
-                class="mark-stroke"
-                d="M5.5 18.5V5.5L18.5 18.5V5.5"
-                stroke="currentColor"
-                stroke-width="2.75"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-            </svg>
+            <img
+              class="mark-img"
+              src="./assets/teltech-symbol.png"
+              alt=""
+              width="30"
+              height="30"
+              draggable="false"
+            />
           </div>
 
-          <!-- Clean Brand Wordmark -->
+          <!-- Clean NavEasy by Teltech Wordmark -->
           <div class="brand-block">
             <div class="brand-title">NavEasy</div>
+            <div class="brand-endorsement">BY TELTECH</div>
             <div class="brand-meta">
               <span id="boot-status" class="boot-status">Iniciando...</span>
               <span class="meta-dot" aria-hidden="true">·</span>

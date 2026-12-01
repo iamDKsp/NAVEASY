@@ -899,8 +899,10 @@ export const TopBar: React.FC<TopBarProps> = ({
                     }`}
                   >
                     <span
-                      className={`h-3 w-3 rounded-full bg-white transition-transform ${
-                        syncNavigation ? 'translate-x-3' : 'translate-x-0'
+                      className={`h-3 w-3 rounded-full transition-transform ${
+                        syncNavigation
+                          ? 'translate-x-3 bg-accent-fg'
+                          : 'translate-x-0 bg-white'
                       }`}
                     />
                   </span>
@@ -921,8 +923,10 @@ export const TopBar: React.FC<TopBarProps> = ({
                     }`}
                   >
                     <span
-                      className={`h-3 w-3 rounded-full bg-white transition-transform ${
-                        syncScroll ? 'translate-x-3' : 'translate-x-0'
+                      className={`h-3 w-3 rounded-full transition-transform ${
+                        syncScroll
+                          ? 'translate-x-3 bg-accent-fg'
+                          : 'translate-x-0 bg-white'
                       }`}
                     />
                   </span>
@@ -1383,7 +1387,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               </span>
             )}
             {inspectorOpen && networkCount > 0 && (
-              <span className="rounded bg-white/20 px-1 font-mono text-[10px]">
+              <span className="rounded bg-accent-fg/15 px-1 font-mono text-[10px] text-accent-fg">
                 {networkCount}
               </span>
             )}

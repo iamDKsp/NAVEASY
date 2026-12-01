@@ -118,8 +118,30 @@ npm run test:e2e
 # Empacotar diretório unpacked para inspeção rápida (electron-builder --dir)
 npm run pack
 
-# Gerar instalador/pacote de distribuição final em release/
+# Gerar instalador/pacote de distribuição final em release/ (local, sem publicar)
 npm run dist
+```
+
+---
+
+## Distribuição e Atualização Automática (GitHub Releases)
+
+O NavEasy utiliza **`electron-updater` + GitHub Releases** (`iamDKsp/NAVEASY`) com workflow automatizado em `.github/workflows/release.yml`:
+
+- **Instalação inicial (equipe):** baixe e execute `NavEasy-<versão>-win-x64.exe` na aba **Releases** do GitHub.
+- **Auto-update automático:** o app instalado verifica atualizações silenciosamente ao abrir e a cada 4 horas (ou sob demanda no menu **N → Verificar atualizações**), baixa apenas o delta via `.blockmap`, valida o `SHA-512` do `latest.yml` e oferece o botão **Reiniciar e atualizar** (ou aplica automaticamente ao fechar).
+- **Como publicar uma nova versão:**
+
+```bash
+# 1. Garanta que tudo está commitado e limpo no git
+git status
+
+# 2. Incremente a versão (patch: 0.1.0 -> 0.1.1 | minor: 0.2.0 | major: 1.0.0)
+#    O npm atualiza package.json, cria o commit e a tag vX.Y.Z automaticamente
+npm version patch
+
+# 3. Envie o commit e a tag para o GitHub — o GitHub Actions compila e publica o .exe + latest.yml
+git push origin main --follow-tags
 ```
 
 ---

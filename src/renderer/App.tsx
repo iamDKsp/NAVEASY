@@ -3,7 +3,9 @@ import {
   AlertCircle,
   CheckCircle2,
   ChevronUp,
+  Download,
   Info,
+  RotateCw,
   ShieldAlert,
   X,
   Zap,
@@ -199,6 +201,9 @@ export const App: React.FC = () => {
     'install' | 'list' | null
   >(null);
   const [remoteModalOpen, setRemoteModalOpen] = useState(false);
+  const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState<
+    string | null
+  >(null);
 
   // Suspend native WebContentsViews whenever the full-screen remote viewer is open
   useEffect(() => {
@@ -543,7 +548,12 @@ export const App: React.FC = () => {
     void nav.createTab();
   }, [nav]);
 
-  const layoutVersion = `${nav.activeTabId ?? ''}-${inspectorOpen}-${inspectorDock}-${currentInspectorSize}-${Boolean(nav.notice)}-${nav.isElectronBridge}-${stageZoom}-${chromeCollapsed}`;
+  const updateReadyKey = nav.updateState.availableVersion ?? 'ready';
+  const showUpdateBanner =
+    nav.updateState.status === 'downloaded' &&
+    dismissedUpdateVersion !== updateReadyKey;
+
+  const layoutVersion = `${nav.activeTabId ?? ''}-${inspectorOpen}-${inspectorDock}-${currentInspectorSize}-${Boolean(nav.notice)}-${showUpdateBanner}-${nav.isElectronBridge}-${stageZoom}-${chromeCollapsed}`;
 
   return (
     <OverlayProvider onOverlayChange={nav.setOverlayOpen}>
@@ -570,6 +580,7 @@ export const App: React.FC = () => {
               }
               remoteActiveSessions={remote.remoteState.activeSessionsCount}
               appVersion={nav.appVersions.app}
+              updateState={nav.updateState}
               onSelectTab={(tabId) => void nav.switchTab(tabId)}
               onCreateTab={handleCreateTab}
               onCloseTab={(tabId) => void nav.closeTab(tabId)}
@@ -589,6 +600,8 @@ export const App: React.FC = () => {
                 )
               }
               onOpenRemoteAccess={openRemoteModal}
+              onCheckForUpdates={() => void nav.checkForUpdates()}
+              onInstallUpdate={() => void nav.installUpdateAndRestart()}
               onOverlayChange={nav.setOverlayOpen}
             />
 
@@ -689,6 +702,43 @@ export const App: React.FC = () => {
                 <strong>Modo Preview Isolado:</strong> bridge{' '}
                 <code className="font-mono">window.naveasy</code> não detectado.
               </span>
+            </div>
+          </div>
+        )}
+
+        {/* Ready-to-install Auto-Update Banner (recalculates WebContentsView bounds via layoutVersion) */}
+        {showUpdateBanner && (
+          <div
+            data-update-banner="true"
+            className="flex shrink-0 items-center justify-between gap-3 border-b border-accent-border bg-accent-soft px-3 py-1.5 text-xs text-accent-text"
+          >
+            <div className="flex min-w-0 items-center gap-2">
+              <Download className="h-4 w-4 shrink-0" />
+              <span className="font-semibold">
+                NavEasy v{nav.updateState.availableVersion ?? 'nova'} pronta para instalar
+              </span>
+              <span className="hidden truncate text-[11px] opacity-85 sm:inline">
+                — reinicie agora ou a atualização será aplicada ao fechar.
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                data-update-banner-install="true"
+                onClick={() => void nav.installUpdateAndRestart()}
+                className="flex items-center gap-1 rounded-md bg-accent px-2.5 py-1 text-[11px] font-semibold text-accent-fg transition hover:bg-accent-hover"
+              >
+                <RotateCw className="h-3 w-3" />
+                Reiniciar e atualizar
+              </button>
+              <button
+                type="button"
+                onClick={() => setDismissedUpdateVersion(updateReadyKey)}
+                className="rounded p-0.5 opacity-80 transition hover:bg-elevated hover:opacity-100"
+                title="Adiar (será atualizado automaticamente ao fechar)"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
             </div>
           </div>
         )}
@@ -937,6 +987,9 @@ export const App: React.FC = () => {
                     </span>
                   </button>
                 )}
+                <span className="hidden text-ink-subtle sm:inline">
+                  NavEasy · Teltech
+                </span>
                 <span>Chromium {nav.appVersions.chrome}</span>
               </div>
             </footer>

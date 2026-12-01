@@ -1014,6 +1014,32 @@ export type RemoteInputEvent =
   | { t: 'txt'; s: string }
   | { t: 'combo'; combo: RemoteComboId };
 
+export type AppUpdateStatus =
+  | 'idle'
+  | 'unsupported'
+  | 'checking'
+  | 'available'
+  | 'not-available'
+  | 'downloading'
+  | 'downloaded'
+  | 'error';
+
+export interface AppUpdateState {
+  status: AppUpdateStatus;
+  currentVersion: string;
+  availableVersion: string | null;
+  releaseName: string | null;
+  releaseDate: string | null;
+  releaseNotes: string | null;
+  downloadPercent: number | null;
+  bytesPerSecond: number | null;
+  transferredBytes: number | null;
+  totalBytes: number | null;
+  checkedAt: number | null;
+  error: string | null;
+  isPackaged: boolean;
+}
+
 export interface AppStateSnapshot {
   profiles: Profile[];
   activeProfileId: string;
@@ -1032,6 +1058,7 @@ export interface AppStateSnapshot {
   bookmarks: BookmarkItem[];
   installedApps?: InstalledWebApp[];
   remoteState?: RemoteStateSnapshot;
+  updateState?: AppUpdateState;
   searchEngine: SearchEngineId;
   history: HistoryItem[];
   downloads: DownloadItem[];

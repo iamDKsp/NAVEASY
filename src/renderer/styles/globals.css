@@ -1,11 +1,25 @@
 @import "tailwindcss";
 
 /*
- * NavEasy Official Dual-Theme Design System
- * - Dark  (Theme B — Ardósia & Cobalto): #111317 canvas / #181B20 surface / #4B8BF5 accent
- * - Light (Theme D — Papel & Tinta):     #F6F5F1 canvas / #FFFFFF surface / #1D4ED8 accent
+ * NavEasy by Teltech — Dual-Theme Monochrome Precision Design System
+ * Aligned with TELTECH PERSONNALITÉ (teltech.com.br & manual.teltech.com.br):
+ * - Dark  (Teltech Obsidiana): #050505 canvas / #0E0E10 surface / #FFFFFF accent
+ * - Light (Teltech Alabastro): #FAFAFA canvas / #FFFFFF surface / #0A0A0A accent
  */
 @theme inline {
+  --font-brand: 'Montserrat', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono:
+    'JetBrains Mono',
+    'Cascadia Code',
+    'Fira Code',
+    ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    Monaco,
+    Consolas,
+    monospace;
+
   --color-canvas: var(--bg-canvas);
   --color-surface: var(--bg-surface);
   --color-surface-alt: var(--bg-surface-alt);
@@ -51,89 +65,101 @@
   :root,
   html[data-theme="dark"] {
     color-scheme: dark;
-    --bg-canvas: #111317;
-    --bg-surface: #181b20;
-    --bg-surface-alt: #1d2128;
-    --bg-elevated: #232831;
+    --bg-canvas: #050505;
+    --bg-surface: #0e0e10;
+    --bg-surface-alt: #141417;
+    --bg-elevated: #1c1c20;
 
-    --border-subtle: #2b303a;
-    --border-strong: #3b4250;
+    --border-subtle: #222226;
+    --border-strong: #34343a;
 
-    --text-primary: #eff2f6;
-    --text-secondary: #c5ccd8;
-    --text-muted: #8f98a8;
-    --text-subtle: #667082;
+    --text-primary: #ffffff;
+    --text-secondary: #d4d4d8;
+    --text-muted: #8a8a93;
+    --text-subtle: #5c5c64;
 
-    --accent: #4b8bf5;
-    --accent-hover: #6099f7;
-    --accent-fg: #ffffff;
-    --accent-soft: rgba(75, 139, 245, 0.14);
-    --accent-border: rgba(75, 139, 245, 0.36);
-    --accent-text: #82b1ff;
+    --accent: #ffffff;
+    --accent-hover: #e5e5e5;
+    --accent-fg: #050505;
+    --accent-soft: rgba(255, 255, 255, 0.08);
+    --accent-border: rgba(255, 255, 255, 0.24);
+    --accent-text: #ffffff;
 
-    --ok-text: #4ade80;
-    --ok-bg: rgba(34, 197, 94, 0.12);
-    --ok-border: rgba(34, 197, 94, 0.28);
-    --ok-solid: #22c55e;
+    --ok-text: #34d399;
+    --ok-bg: rgba(16, 185, 129, 0.12);
+    --ok-border: rgba(16, 185, 129, 0.3);
+    --ok-solid: #10b981;
 
     --warn-text: #fbbf24;
     --warn-bg: rgba(245, 158, 11, 0.12);
     --warn-border: rgba(245, 158, 11, 0.3);
     --warn-solid: #f59e0b;
 
-    --err-text: #fb7185;
-    --err-bg: rgba(244, 63, 94, 0.13);
-    --err-border: rgba(244, 63, 94, 0.3);
-    --err-solid: #e11d48;
+    --err-text: #ff6b6b;
+    --err-bg: rgba(255, 77, 77, 0.12);
+    --err-border: rgba(255, 77, 77, 0.32);
+    --err-solid: #ef4444;
 
     --orange-text: #fb923c;
-    --orange-bg: rgba(249, 115, 22, 0.13);
+    --orange-bg: rgba(249, 115, 22, 0.12);
     --orange-border: rgba(249, 115, 22, 0.3);
     --orange-solid: #f97316;
 
-    --shadow-popover: 0 14px 36px rgba(0, 0, 0, 0.55);
-    --shadow-modal: 0 24px 60px rgba(0, 0, 0, 0.65);
-    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.28);
-    --backdrop-scrim: rgba(7, 9, 12, 0.72);
-    --scrollbar-thumb: #2f3542;
-    --scrollbar-thumb-hover: #424a5c;
+    --selection-bg: rgba(255, 255, 255, 0.22);
+    --start-halo: radial-gradient(
+      ellipse 70% 45% at 50% 0%,
+      rgba(255, 255, 255, 0.048) 0%,
+      transparent 72%
+    );
+    --tab-active-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.2);
+
+    --shadow-popover:
+      0 16px 40px rgba(0, 0, 0, 0.78),
+      0 0 0 1px rgba(255, 255, 255, 0.04);
+    --shadow-modal:
+      0 28px 70px rgba(0, 0, 0, 0.85),
+      0 0 0 1px rgba(255, 255, 255, 0.05);
+    --shadow-card: 0 2px 6px rgba(0, 0, 0, 0.45);
+    --backdrop-scrim: rgba(0, 0, 0, 0.78);
+    --scrollbar-thumb: #242429;
+    --scrollbar-thumb-hover: #484852;
   }
 
   html[data-theme="light"] {
     color-scheme: light;
-    --bg-canvas: #f6f5f1;
+    --bg-canvas: #fafafa;
     --bg-surface: #ffffff;
-    --bg-surface-alt: #faf9f6;
-    --bg-elevated: #efece5;
+    --bg-surface-alt: #f4f4f5;
+    --bg-elevated: #ececef;
 
-    --border-subtle: #e2dfd6;
-    --border-strong: #ccc8bc;
+    --border-subtle: #e5e5e7;
+    --border-strong: #d0d0d5;
 
-    --text-primary: #1a1a18;
-    --text-secondary: #3c3b37;
-    --text-muted: #6e6c65;
-    --text-subtle: #96938a;
+    --text-primary: #0a0a0a;
+    --text-secondary: #3f3f46;
+    --text-muted: #666666;
+    --text-subtle: #8a8a93;
 
-    --accent: #1d4ed8;
-    --accent-hover: #1e40af;
+    --accent: #0a0a0a;
+    --accent-hover: #262626;
     --accent-fg: #ffffff;
-    --accent-soft: rgba(29, 78, 216, 0.09);
-    --accent-border: rgba(29, 78, 216, 0.28);
-    --accent-text: #1d4ed8;
+    --accent-soft: rgba(10, 10, 10, 0.06);
+    --accent-border: rgba(10, 10, 10, 0.22);
+    --accent-text: #0a0a0a;
 
-    --ok-text: #15803d;
-    --ok-bg: rgba(21, 128, 61, 0.09);
-    --ok-border: rgba(21, 128, 61, 0.24);
-    --ok-solid: #16a34a;
+    --ok-text: #059669;
+    --ok-bg: rgba(16, 185, 129, 0.1);
+    --ok-border: rgba(16, 185, 129, 0.28);
+    --ok-solid: #10b981;
 
     --warn-text: #b45309;
-    --warn-bg: rgba(180, 83, 9, 0.09);
-    --warn-border: rgba(180, 83, 9, 0.25);
+    --warn-bg: rgba(217, 119, 6, 0.1);
+    --warn-border: rgba(217, 119, 6, 0.26);
     --warn-solid: #d97706;
 
-    --err-text: #be123c;
-    --err-bg: rgba(190, 18, 60, 0.08);
-    --err-border: rgba(190, 18, 60, 0.24);
+    --err-text: #dc2626;
+    --err-bg: rgba(220, 38, 38, 0.08);
+    --err-border: rgba(220, 38, 38, 0.24);
     --err-solid: #dc2626;
 
     --orange-text: #c2410c;
@@ -141,12 +167,22 @@
     --orange-border: rgba(194, 65, 12, 0.25);
     --orange-solid: #ea580c;
 
-    --shadow-popover: 0 12px 32px rgba(26, 26, 24, 0.12), 0 2px 6px rgba(26, 26, 24, 0.06);
-    --shadow-modal: 0 20px 54px rgba(26, 26, 24, 0.16);
-    --shadow-card: 0 1px 3px rgba(26, 26, 24, 0.06);
-    --backdrop-scrim: rgba(26, 26, 24, 0.38);
-    --scrollbar-thumb: #d2cec4;
-    --scrollbar-thumb-hover: #b6b1a4;
+    --selection-bg: rgba(10, 10, 10, 0.14);
+    --start-halo: radial-gradient(
+      ellipse 70% 45% at 50% 0%,
+      rgba(10, 10, 10, 0.035) 0%,
+      transparent 72%
+    );
+    --tab-active-highlight: inset 0 1px 0 rgba(10, 10, 10, 0.14);
+
+    --shadow-popover:
+      0 12px 32px rgba(0, 0, 0, 0.1),
+      0 2px 6px rgba(0, 0, 0, 0.05);
+    --shadow-modal: 0 24px 56px rgba(0, 0, 0, 0.14);
+    --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.05);
+    --backdrop-scrim: rgba(0, 0, 0, 0.36);
+    --scrollbar-thumb: #d4d4d8;
+    --scrollbar-thumb-hover: #a1a1aa;
   }
 
   html,
@@ -158,34 +194,19 @@
     padding: 0;
     background-color: var(--bg-canvas);
     color: var(--text-primary);
-    font-family:
-      'Inter',
-      -apple-system,
-      BlinkMacSystemFont,
-      'Segoe UI',
-      Roboto,
-      sans-serif;
+    font-family: var(--font-sans);
     overflow: hidden;
   }
 
   ::selection {
-    background-color: var(--accent-soft);
+    background-color: var(--selection-bg);
     color: var(--text-primary);
   }
 
   code,
   pre,
   .font-mono {
-    font-family:
-      'JetBrains Mono',
-      'Cascadia Code',
-      'Fira Code',
-      ui-monospace,
-      SFMono-Regular,
-      Menlo,
-      Monaco,
-      Consolas,
-      monospace;
+    font-family: var(--font-mono);
   }
 }
 
@@ -215,6 +236,20 @@
 
 .modal-backdrop {
   background-color: var(--backdrop-scrim);
+}
+
+/* Teltech Brand visual refinements */
+.teltech-start-stage {
+  background-color: var(--bg-canvas);
+  background-image: var(--start-halo);
+}
+
+.teltech-tab-active {
+  box-shadow: var(--shadow-card), var(--tab-active-highlight);
+}
+
+html[data-theme="light"] .teltech-symbol-plain {
+  filter: brightness(0);
 }
 
 /* Smooth tab enter & collapse animations */
@@ -269,7 +304,7 @@
   display: none;
 }
 
-/* Calm, uncluttered stage background (zero dot-grid noise) */
+/* Calm, uncluttered stage background */
 .stage-canvas {
   background-color: var(--bg-canvas);
 }

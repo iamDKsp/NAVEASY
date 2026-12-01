@@ -114,24 +114,32 @@ export function parseAppIdArg(argv: string[]): string | null {
 }
 
 /**
- * Generates a crisp 64x64 BGRA raw bitmap (NavEasy Cobalt rounded tile + white geometric "N")
+ * Generates a crisp 64x64 BGRA raw bitmap (NavEasy by Teltech Obsidian rounded tile + white geometric "N")
  * compatible with Electron's `nativeImage.createFromBitmap(buf, { width: 64, height: 64 })`.
  */
 export function createFallbackTileBgra64(): Buffer {
   const size = 64;
   const buf = Buffer.alloc(size * size * 4);
   const radius = 14;
-  // Cobalt #2563EB -> B=0xEB, G=0x63, R=0x25
-  const bgR = 0x25;
-  const bgG = 0x63;
-  const bgB = 0xeb;
+  // Teltech Obsidiana #0A0A0C -> B=0x0C, G=0x0A, R=0x0A
+  const bgR = 0x0a;
+  const bgG = 0x0a;
+  const bgB = 0x0c;
+  // Subtle hairline border #2A2A2E -> B=0x2E, G=0x2A, R=0x2A
+  const borderR = 0x2a;
+  const borderG = 0x2a;
+  const borderB = 0x2e;
 
-  const insideRoundedRect = (x: number, y: number): boolean => {
+  const insideRoundedRect = (x: number, y: number, inset = 0): boolean => {
+    const min = inset;
+    const max = size - 1 - inset;
+    const r = Math.max(1, radius - inset);
+    if (x < min || x > max || y < min || y > max) return false;
     const dx =
-      x < radius ? radius - x : x >= size - radius ? x - (size - 1 - radius) : 0;
+      x < min + r ? min + r - x : x > max - r ? x - (max - r) : 0;
     const dy =
-      y < radius ? radius - y : y >= size - radius ? y - (size - 1 - radius) : 0;
-    return dx * dx + dy * dy <= radius * radius;
+      y < min + r ? min + r - y : y > max - r ? y - (max - r) : 0;
+    return dx * dx + dy * dy <= r * r;
   };
 
   const isGlyphN = (x: number, y: number): boolean => {
@@ -150,7 +158,7 @@ export function createFallbackTileBgra64(): Buffer {
   for (let y = 0; y < size; y += 1) {
     for (let x = 0; x < size; x += 1) {
       const offset = (y * size + x) * 4;
-      if (!insideRoundedRect(x, y)) {
+      if (!insideRoundedRect(x, y, 0)) {
         buf[offset] = 0;
         buf[offset + 1] = 0;
         buf[offset + 2] = 0;
@@ -161,6 +169,11 @@ export function createFallbackTileBgra64(): Buffer {
         buf[offset] = 0xff;
         buf[offset + 1] = 0xff;
         buf[offset + 2] = 0xff;
+        buf[offset + 3] = 0xff;
+      } else if (!insideRoundedRect(x, y, 2)) {
+        buf[offset] = borderB;
+        buf[offset + 1] = borderG;
+        buf[offset + 2] = borderR;
         buf[offset + 3] = 0xff;
       } else {
         buf[offset] = bgB;

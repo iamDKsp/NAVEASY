@@ -220,7 +220,7 @@ export const ViewportStage: React.FC<ViewportStageProps> = ({
     Record<string, number | null>
   >({});
 
-  // Live interactive drag / mold state + magnetic Cobalt guides
+  // Live interactive drag / mold state + magnetic precision guides
   const [liveDrag, setLiveDrag] = useState<LiveDragState | null>(null);
   const [liveResize, setLiveResize] = useState<LiveResizeState | null>(null);
   const [snapGuides, setSnapGuides] = useState<SnapGuide[]>([]);
@@ -1258,7 +1258,7 @@ export const ViewportStage: React.FC<ViewportStageProps> = ({
               : 'relative shrink-0'
           }
         >
-          {/* Magnetic Snap Guides (Cobalt hairlines visible while dragging or molding) */}
+          {/* Magnetic Snap Guides (Monochrome precision hairlines visible while dragging or molding) */}
           {!singleDesktopFluid &&
             snapGuides.map((guide, idx) => {
               const isDock = guide.kind === 'dock';
@@ -1783,13 +1783,19 @@ export const ViewportStage: React.FC<ViewportStageProps> = ({
                         </div>
                       </div>
                     ) : !hasLoadedPage ? (
-                      /* Clean, Uncluttered Start Page */
-                      <div className="flex flex-1 flex-col items-center justify-center overflow-y-auto px-6 py-10">
+                      /* Clean, Uncluttered Teltech-Aligned Start Page */
+                      <div className="teltech-start-stage flex flex-1 flex-col items-center justify-center overflow-y-auto px-6 py-10">
                         <div className="flex w-full max-w-xl flex-col items-center">
+                          {/* Subtle Teltech Telemetry Eyebrow */}
+                          <div className="mb-4 inline-flex items-center gap-2 rounded-full border border-line bg-surface/85 px-3 py-1 font-mono text-[10px] font-medium uppercase tracking-[0.16em] text-ink-muted">
+                            <span className="h-1.5 w-1.5 rounded-full bg-ok-solid" />
+                            <span>&gt;_ NAVEASY // BY TELTECH</span>
+                          </div>
+
                           {/* Minimal Brand Wordmark */}
-                          <div className="flex items-center gap-3">
+                          <div className="flex items-center gap-3.5">
                             <BrandMark size="lg" />
-                            <h1 className="text-2xl font-semibold tracking-tight text-ink">
+                            <h1 className="font-brand text-3xl font-extrabold tracking-tight text-ink">
                               NavEasy
                             </h1>
                           </div>
@@ -1836,7 +1842,7 @@ export const ViewportStage: React.FC<ViewportStageProps> = ({
                               />
                               <button
                                 type="submit"
-                                className="shrink-0 rounded-lg bg-accent px-4 py-1.5 text-xs font-medium text-accent-fg transition hover:bg-accent-hover"
+                                className="shrink-0 rounded-lg bg-accent px-4 py-1.5 text-xs font-semibold text-accent-fg transition hover:bg-accent-hover"
                               >
                                 Pesquisar
                               </button>

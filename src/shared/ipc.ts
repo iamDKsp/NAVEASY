@@ -8,6 +8,7 @@ import {
   type AppSettings,
   type AppStateSnapshot,
   type AppTheme,
+  type AppUpdateState,
   type BookmarkItem,
   type BrowserTab,
   type ConsoleEntry,
@@ -191,6 +192,12 @@ export const IPC_CHANNELS = {
   REMOTE_STOP_PARALLEL_STREAM: 'naveasy:remote:stop-parallel-stream',
   REMOTE_PARALLEL_NAVIGATE: 'naveasy:remote:parallel-navigate',
 
+  // Auto-Updater (GitHub Releases via electron-updater)
+  UPDATE_GET_STATE: 'naveasy:update:get-state',
+  UPDATE_CHECK: 'naveasy:update:check',
+  UPDATE_DOWNLOAD: 'naveasy:update:download',
+  UPDATE_INSTALL: 'naveasy:update:install',
+
   // Events (Main -> Renderer)
   EVENT_VIEWPORTS_CHANGED: 'naveasy:event:viewports-changed',
   EVENT_PROFILES_CHANGED: 'naveasy:event:profiles-changed',
@@ -215,6 +222,7 @@ export const IPC_CHANNELS = {
   EVENT_WEBAPPS_CHANGED: 'naveasy:event:webapps-changed',
   EVENT_REMOTE_STATE_CHANGED: 'naveasy:event:remote-state-changed',
   EVENT_REMOTE_PARALLEL_FRAME: 'naveasy:event:remote-parallel-frame',
+  EVENT_UPDATE_STATE: 'naveasy:event:update-state',
 } as const;
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS];
@@ -2265,6 +2273,12 @@ export interface NavEasyApi {
     action: { type: 'url'; url: string } | { type: 'back' | 'forward' | 'reload' },
   ): Promise<{ ok: boolean; url?: string }>;
 
+  // Auto-Updater
+  getUpdateState(): Promise<AppUpdateState>;
+  checkForUpdates(): Promise<AppUpdateState>;
+  downloadUpdate(): Promise<{ ok: boolean; error?: string }>;
+  installUpdateAndRestart(): Promise<{ ok: boolean }>;
+
   // Subscriptions (each returns unsubscribe cleanup function)
   onViewportsChanged(cb: (payload: TabStateUpdate) => void): () => void;
   onProfilesChanged(
@@ -2299,6 +2313,7 @@ export interface NavEasyApi {
   onRemoteParallelFrame(
     cb: (frame: RemoteParallelFramePayload) => void,
   ): () => void;
+  onUpdateStateChanged(cb: (state: AppUpdateState) => void): () => void;
 }
 
 export interface NavEasySplashApi {

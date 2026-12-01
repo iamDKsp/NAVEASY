@@ -254,6 +254,13 @@ const api: NavEasyApi = {
       action,
     }),
 
+  // Auto-Updater
+  getUpdateState: () => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_GET_STATE),
+  checkForUpdates: () => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_CHECK),
+  downloadUpdate: () => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_DOWNLOAD),
+  installUpdateAndRestart: () =>
+    ipcRenderer.invoke(IPC_CHANNELS.UPDATE_INSTALL),
+
   // Subscriptions
   onViewportsChanged: (cb) =>
     subscribe(IPC_CHANNELS.EVENT_VIEWPORTS_CHANGED, cb),
@@ -285,6 +292,7 @@ const api: NavEasyApi = {
     subscribe(IPC_CHANNELS.EVENT_REMOTE_STATE_CHANGED, cb),
   onRemoteParallelFrame: (cb) =>
     subscribe(IPC_CHANNELS.EVENT_REMOTE_PARALLEL_FRAME, cb),
+  onUpdateStateChanged: (cb) => subscribe(IPC_CHANNELS.EVENT_UPDATE_STATE, cb),
 };
 
 contextBridge.exposeInMainWorld('naveasy', api);

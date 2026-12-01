@@ -227,7 +227,7 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
         {/* Header */}
         <div className="flex items-start justify-between gap-3 border-b border-line px-5 py-3.5">
           <div>
-            <h3 className="text-sm font-semibold text-ink">
+            <h3 className="font-brand text-sm font-bold tracking-tight text-ink">
               NavEasy Remote — Controle do PC Inteiro
             </h3>
             <p className="mt-0.5 text-xs text-ink-muted">
@@ -352,10 +352,10 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
                     }`}
                   >
                     <span
-                      className={`h-4 w-4 rounded-full bg-white transition-transform ${
+                      className={`h-4 w-4 rounded-full transition-transform ${
                         remoteState.hostEnabled
-                          ? 'translate-x-4'
-                          : 'translate-x-0'
+                          ? 'translate-x-4 bg-accent-fg'
+                          : 'translate-x-0 bg-white'
                       }`}
                     />
                   </button>
@@ -370,7 +370,7 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
                         Mouse independente (2º cursor sem roubar o seu)
                       </div>
                       <div className="text-[11px] text-ink-muted">
-                        No Desktop exibe uma 2ª setinha azul sem puxar a sua; ou
+                        No Desktop exibe um 2º cursor dedicado sem puxar o seu; ou
                         troque para &ldquo;⚡ Navegador Paralelo&rdquo; para 2º
                         mouse + teclado 100% isolados.
                       </div>
@@ -391,10 +391,10 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
                     }`}
                   >
                     <span
-                      className={`h-4 w-4 rounded-full bg-white transition-transform ${
+                      className={`h-4 w-4 rounded-full transition-transform ${
                         remoteState.independentCursor
-                          ? 'translate-x-4'
-                          : 'translate-x-0'
+                          ? 'translate-x-4 bg-accent-fg'
+                          : 'translate-x-0 bg-white'
                       }`}
                     />
                   </button>
