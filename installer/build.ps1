@@ -3,6 +3,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 if ([string]::IsNullOrWhiteSpace($OutPath)) {
@@ -13,18 +14,18 @@ $CacheDir = Join-Path $PSScriptRoot '.cache'
 $Wv2Version = '1.0.2903.40'
 $Wv2ExtractDir = Join-Path $CacheDir "webview2-$Wv2Version"
 $NupkgPath = Join-Path $CacheDir "microsoft.web.webview2.$Wv2Version.nupkg"
-$NupkgZipPath = Join-Path $CacheDir "microsoft.web.webview2.$Wv2Version.zip"
 
 New-Item -ItemType Directory -Force -Path $CacheDir | Out-Null
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $OutPath) | Out-Null
 
 # 1. Locate .NET Framework 4.8 C# compiler (built into Windows 10/11 & GitHub Actions windows-latest)
-$CscPath = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+$FxDir = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319'
+$CscPath = Join-Path $FxDir 'csc.exe'
 if (-not (Test-Path $CscPath)) {
   throw "C# compiler not found at $CscPath"
 }
 
-# 2. Fetch and cache official Microsoft.Web.WebView2 NuGet package
+# 2. Fetch and extract ONLY the 3 required WebView2 binaries from official NuGet package
 $CoreDll = Join-Path $Wv2ExtractDir 'lib\net462\Microsoft.Web.WebView2.Core.dll'
 $WinFormsDll = Join-Path $Wv2ExtractDir 'lib\net462\Microsoft.Web.WebView2.WinForms.dll'
 $LoaderDll = Join-Path $Wv2ExtractDir 'runtimes\win-x64\native\WebView2Loader.dll'
@@ -32,14 +33,50 @@ $LoaderDll = Join-Path $Wv2ExtractDir 'runtimes\win-x64\native\WebView2Loader.dl
 if (-not ((Test-Path $CoreDll) -and (Test-Path $WinFormsDll) -and (Test-Path $LoaderDll))) {
   $NugetUrl = "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$Wv2Version/microsoft.web.webview2.$Wv2Version.nupkg"
   Write-Host "Downloading Microsoft.Web.WebView2 $Wv2Version from NuGet..."
-  [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-  Invoke-WebRequest -Uri $NugetUrl -OutFile $NupkgPath -UseBasicParsing
-  Copy-Item $NupkgPath $NupkgZipPath -Force
-  if (Test-Path $Wv2ExtractDir) {
-    Remove-Item $Wv2ExtractDir -Recurse -Force
+  try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor 12288
+  } catch {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
   }
-  Expand-Archive -Path $NupkgZipPath -DestinationPath $Wv2ExtractDir -Force
-  Remove-Item $NupkgZipPath -Force -ErrorAction SilentlyContinue
+
+  $downloaded = $false
+  $lastErr = $null
+  for ($attempt = 1; $attempt -le 3; $attempt++) {
+    try {
+      Invoke-WebRequest -Uri $NugetUrl -OutFile $NupkgPath -UseBasicParsing -TimeoutSec 60
+      $downloaded = $true
+      break
+    } catch {
+      $lastErr = $_
+      Write-Warning "NuGet download attempt $attempt failed: $($_.Exception.Message)"
+      Start-Sleep -Seconds (2 * $attempt)
+    }
+  }
+  if (-not $downloaded) {
+    throw "Failed to download Microsoft.Web.WebView2 $Wv2Version from NuGet: $lastErr"
+  }
+
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  $RequiredEntries = @{
+    'lib/net462/Microsoft.Web.WebView2.Core.dll' = $CoreDll
+    'lib/net462/Microsoft.Web.WebView2.WinForms.dll' = $WinFormsDll
+    'runtimes/win-x64/native/WebView2Loader.dll' = $LoaderDll
+  }
+
+  $zip = [System.IO.Compression.ZipFile]::OpenRead($NupkgPath)
+  try {
+    foreach ($entryPath in $RequiredEntries.Keys) {
+      $entry = $zip.Entries | Where-Object { $_.FullName -ieq $entryPath } | Select-Object -First 1
+      if (-not $entry) {
+        throw "Required entry '$entryPath' not found inside $NupkgPath"
+      }
+      $destPath = $RequiredEntries[$entryPath]
+      New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destPath) | Out-Null
+      [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $destPath, $true)
+    }
+  } finally {
+    $zip.Dispose()
+  }
 }
 
 foreach ($reqFile in @($CoreDll, $WinFormsDll, $LoaderDll)) {
@@ -85,7 +122,7 @@ $ProgramPatched = Join-Path $CacheDir 'Program.patched.cs'
 $SrcText = [IO.File]::ReadAllText($ProgramSrc, [Text.Encoding]::UTF8)
 $SrcText = $SrcText.Replace('[assembly: AssemblyVersion("1.0.0.0")]', "[assembly: AssemblyVersion(""$WinVer"")]")
 $SrcText = $SrcText.Replace('[assembly: AssemblyFileVersion("1.0.0.0")]', "[assembly: AssemblyFileVersion(""$WinVer"")]")
-[IO.File]::WriteAllText($ProgramPatched, $SrcText, (New-Object Text.UTF8Encoding($false)))
+[IO.File]::WriteAllText($ProgramPatched, $SrcText, (New-Object Text.UTF8Encoding($true)))
 
 # 5. Compile single-file native x64 executable with Teltech icon and PerMonitorV2 manifest
 $IconPath = Join-Path $RepoRoot 'build\icon.ico'
@@ -93,18 +130,21 @@ $ManifestPath = Join-Path $PSScriptRoot 'app.manifest'
 
 $CscArgs = @(
   '/nologo',
+  '/utf8output',
+  '/codepage:65001',
   '/optimize+',
   '/target:winexe',
   '/platform:x64',
+  "/lib:$FxDir",
   "/win32icon:$IconPath",
   "/win32manifest:$ManifestPath",
   "/out:$OutPath",
-  '/r:System.dll',
-  '/r:System.Core.dll',
-  '/r:System.Drawing.dll',
-  '/r:System.Windows.Forms.dll',
-  '/r:System.Net.Http.dll',
-  '/r:System.Web.Extensions.dll',
+  "/r:$(Join-Path $FxDir 'System.dll')",
+  "/r:$(Join-Path $FxDir 'System.Core.dll')",
+  "/r:$(Join-Path $FxDir 'System.Drawing.dll')",
+  "/r:$(Join-Path $FxDir 'System.Windows.Forms.dll')",
+  "/r:$(Join-Path $FxDir 'System.Net.Http.dll')",
+  "/r:$(Join-Path $FxDir 'System.Web.Extensions.dll')",
   "/r:$CoreDll",
   "/r:$WinFormsDll",
   "/resource:$UiBundledPath,NavEasySetup.ui.html",
@@ -118,6 +158,9 @@ Write-Host "Compiling NavEasy-Setup.exe (v$PkgVer, single-file WebView2 x64)..."
 & $CscPath @CscArgs
 if ($LASTEXITCODE -ne 0) {
   throw "csc.exe compilation failed with exit code $LASTEXITCODE"
+}
+if (-not (Test-Path $OutPath)) {
+  throw "Expected installer executable was not created at $OutPath"
 }
 
 $SizeKb = [Math]::Round((Get-Item $OutPath).Length / 1KB, 1)

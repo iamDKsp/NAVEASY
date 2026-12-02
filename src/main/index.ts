@@ -113,11 +113,14 @@ import {
 } from './webAppManager';
 
 let mainWindow: BrowserWindow | null = null;
+let mainWindowBooting = false;
+let mainWindowRevealFallbackTimer: ReturnType<typeof setTimeout> | null = null;
 let splashWindow: BrowserWindow | null = null;
 let splashMode: SplashMode = 'startup';
 let splashMainReady = false;
 let splashPlayDispatched = false;
 let splashRevealed = false;
+let splashPendingReveal = false;
 let splashWatchdogTimer: ReturnType<typeof setTimeout> | null = null;
 let preferencesStore: PreferencesStore | null = null;
 let sessionManager: SessionManager | null = null;
@@ -1043,15 +1046,30 @@ function markMainReadyForSplash(): void {
   sendMainReadyToSplash();
 }
 
+function clearMainWindowRevealFallback(): void {
+  if (mainWindowRevealFallbackTimer) {
+    clearTimeout(mainWindowRevealFallbackTimer);
+    mainWindowRevealFallbackTimer = null;
+  }
+}
+
 function revealMainWindow(): void {
-  if (splashRevealed) return;
-  splashRevealed = true;
+  clearMainWindowRevealFallback();
   if (mainWindow && !mainWindow.isDestroyed()) {
+    splashRevealed = true;
+    splashPendingReveal = false;
+    if (mainWindow.isMinimized()) {
+      mainWindow.restore();
+    }
     if (!mainWindow.isVisible()) {
       mainWindow.show();
     }
     mainWindow.focus();
+    return;
   }
+  // Splash ended before mainWindow was constructed (e.g. splash load error or early watchdog):
+  // flag pending reveal so createMainWindow shows immediately once constructed.
+  splashPendingReveal = true;
 }
 
 function closeSplashWindow(): void {
@@ -1131,6 +1149,7 @@ function openSplashWindow(mode: SplashMode): Promise<void> {
   if (mode === 'startup') {
     splashMainReady = false;
     splashRevealed = false;
+    splashPendingReveal = false;
   } else {
     splashMainReady = true;
   }
@@ -2836,42 +2855,71 @@ function disposeManagers(): void {
 async function createMainWindow(options?: {
   showImmediately?: boolean;
 }): Promise<void> {
-  const showImmediately = options?.showImmediately ?? true;
-  const preloadPath = path.join(__dirname, '../preload/index.js');
-  const initialTheme = ensurePreferencesStore().get().theme;
-  const appIcon = resolveAppIcon();
+  mainWindowBooting = true;
+  try {
+    const showImmediately = options?.showImmediately ?? true;
+    const hasActiveSplash = Boolean(splashWindow && !splashWindow.isDestroyed());
+    const shouldShowNow =
+      showImmediately || splashPendingReveal || !hasActiveSplash;
+    const preloadPath = path.join(__dirname, '../preload/index.js');
+    const initialTheme = ensurePreferencesStore().get().theme;
+    const appIcon = resolveAppIcon();
 
-  mainWindow = new BrowserWindow({
-    width: 1480,
-    height: 940,
-    minWidth: 1024,
-    minHeight: 680,
-    backgroundColor: getThemeBackgroundColor(initialTheme),
-    title: 'NavEasy',
-    ...(appIcon ? { icon: appIcon } : {}),
-    titleBarStyle: 'hidden',
-    autoHideMenuBar: true,
-    show: showImmediately,
-    paintWhenInitiallyHidden: true,
-    webPreferences: {
-      preload: preloadPath,
-      sandbox: true,
-      contextIsolation: true,
-      nodeIntegration: false,
-      webSecurity: true,
-      allowRunningInsecureContent: false,
-      webviewTag: false,
-    },
-  });
+    mainWindow = new BrowserWindow({
+      width: 1480,
+      height: 940,
+      minWidth: 1024,
+      minHeight: 680,
+      backgroundColor: getThemeBackgroundColor(initialTheme),
+      title: 'NavEasy',
+      ...(appIcon ? { icon: appIcon } : {}),
+      titleBarStyle: 'hidden',
+      autoHideMenuBar: true,
+      show: shouldShowNow,
+      paintWhenInitiallyHidden: true,
+      webPreferences: {
+        preload: preloadPath,
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+        webSecurity: true,
+        allowRunningInsecureContent: false,
+        webviewTag: false,
+      },
+    });
 
-  if (!showImmediately) {
-    mainWindow.once('ready-to-show', () => {
-      markMainReadyForSplash();
-    });
-    mainWindow.webContents.once('did-finish-load', () => {
-      markMainReadyForSplash();
-    });
-  }
+    if (shouldShowNow) {
+      splashRevealed = true;
+      splashPendingReveal = false;
+      closeSplashWindow();
+      mainWindow.once('ready-to-show', () => {
+        if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
+          mainWindow.show();
+          mainWindow.focus();
+        }
+      });
+    } else {
+      mainWindow.once('ready-to-show', () => {
+        markMainReadyForSplash();
+      });
+      mainWindow.webContents.once('did-finish-load', () => {
+        markMainReadyForSplash();
+      });
+      mainWindow.once('show', () => {
+        clearMainWindowRevealFallback();
+      });
+      // Unconditional safety guarantee: mainWindow can never remain permanently hidden
+      // even if the splash lifecycle fails unexpectedly.
+      clearMainWindowRevealFallback();
+      mainWindowRevealFallbackTimer = setTimeout(() => {
+        mainWindowRevealFallbackTimer = null;
+        if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
+          revealMainWindow();
+          closeSplashWindow();
+        }
+      }, SPLASH_WATCHDOG_MS + 1000);
+      mainWindowRevealFallbackTimer.unref();
+    }
 
   const emitWindowState = (): void => {
     sendToRenderer(IPC_CHANNELS.EVENT_WINDOW_STATE, getCurrentWindowState());
@@ -3048,6 +3096,7 @@ async function createMainWindow(options?: {
     });
 
   mainWindow.on('closed', () => {
+    clearMainWindowRevealFallback();
     closeSplashWindow();
     disposeManagers();
     mainWindow = null;
@@ -3060,6 +3109,9 @@ async function createMainWindow(options?: {
   }
 
   activeUpdateManager.startScheduledChecks();
+  } finally {
+    mainWindowBooting = false;
+  }
 }
 
 const startupStandaloneAppId = parseAppIdArg(process.argv);
@@ -3072,6 +3124,9 @@ if (!hasSingleInstanceLock) {
 } else {
   if (!startupStandaloneAppId) {
     app.on('second-instance', () => {
+      if (splashWindow && !splashWindow.isDestroyed()) {
+        finishSplash();
+      }
       if (mainWindow && !mainWindow.isDestroyed()) {
         if (mainWindow.isMinimized()) {
           mainWindow.restore();
@@ -3080,6 +3135,19 @@ if (!hasSingleInstanceLock) {
           mainWindow.show();
         }
         mainWindow.focus();
+        return;
+      }
+      if (mainWindowBooting) {
+        splashPendingReveal = true;
+        return;
+      }
+      if (app.isReady()) {
+        void createMainWindow({ showImmediately: true }).catch((err) => {
+          console.error(
+            '[NavEasy] Failed to recreate main window on second-instance:',
+            err,
+          );
+        });
       }
     });
   }
@@ -3121,6 +3189,12 @@ if (!hasSingleInstanceLock) {
     })
     .catch((err) => {
       console.error('[NavEasy] Fatal startup error:', err);
+      clearMainWindowRevealFallback();
+      closeSplashWindow();
+      disposeManagers();
+      if (BrowserWindow.getAllWindows().length === 0) {
+        app.quit();
+      }
     });
 }
 

@@ -851,10 +851,23 @@ namespace NavEasySetup
                 EmitProgress(
                     76,
                     "Instalando NavEasy...",
-                    "Extraindo núcleo Chromium e recursos offline...",
+                    "Verificando instâncias abertas do NavEasy...",
                     "> SHA-512 confirmado com latest.yml [OK]");
 
-                // 3. Silent Official NSIS Execution (/S /D=<installDir>) (76% -> 95%)
+                // Close any running NavEasy instances (from install dir or other folders) so NSIS
+                // can cleanly replace binaries and the newly installed app is never blocked by the
+                // single-instance lockfile on first launch.
+                int stoppedCount = await Task.Run(delegate { return StopRunningNavEasyInstances(); }, ct);
+                if (stoppedCount > 0)
+                {
+                    EmitProgress(
+                        77,
+                        "Instalando NavEasy...",
+                        "Instâncias anteriores encerradas.",
+                        string.Format("> {0} processo(s) anterior(es) do NavEasy encerrado(s) [OK]", stoppedCount));
+                }
+
+                // 3. Silent Official NSIS Execution (/S /D=<installDir>) (78% -> 95%)
                 bool needsElevation = NeedsElevationForDir(installDir);
                 EmitProgress(
                     78,
@@ -902,9 +915,9 @@ namespace NavEasySetup
 
                 // 4. Reconcile Shortcuts (95% -> 99%)
                 EmitProgress(96, "Finalizando configuração...", "Ajustando atalhos do Windows...", "> Instalação silenciosa concluída [OK]");
-                ReconcileShortcuts(desktopShortcut, startMenuShortcut);
-
                 string exePath = ResolveInstalledExe(installDir);
+                ReconcileShortcuts(desktopShortcut, startMenuShortcut, exePath);
+
                 EmitProgress(100, "Concluído!", "NavEasy v" + _manifest.Version + " pronto.", "> NavEasy instalado com sucesso [OK]");
 
                 Dictionary<string, object> done = new Dictionary<string, object>();
@@ -982,24 +995,199 @@ namespace NavEasySetup
             }
         }
 
-        private static void ReconcileShortcuts(bool keepDesktop, bool keepStartMenu)
+        private static int StopRunningNavEasyInstances()
         {
+            int selfPid = Process.GetCurrentProcess().Id;
+            int stopped = 0;
+
             try
             {
-                if (!keepDesktop)
+                Process[] existing = Process.GetProcessesByName("NavEasy");
+                if (existing == null || existing.Length == 0)
                 {
-                    string userDesktop = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "NavEasy.lnk");
-                    if (File.Exists(userDesktop)) File.Delete(userDesktop);
+                    return 0;
                 }
-                if (!keepStartMenu)
+
+                List<Process> targets = new List<Process>();
+                for (int i = 0; i < existing.Length; i++)
                 {
-                    string userPrograms = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "NavEasy.lnk");
-                    if (File.Exists(userPrograms)) File.Delete(userPrograms);
+                    Process proc = existing[i];
+                    try
+                    {
+                        if (proc.Id == selfPid || proc.HasExited)
+                        {
+                            proc.Dispose();
+                            continue;
+                        }
+                        targets.Add(proc);
+                    }
+                    catch
+                    {
+                        try { proc.Dispose(); } catch { }
+                    }
+                }
+
+                if (targets.Count == 0)
+                {
+                    return 0;
+                }
+
+                // 1. Ask processes with a top-level window to close gracefully first
+                for (int i = 0; i < targets.Count; i++)
+                {
+                    try
+                    {
+                        if (!targets[i].HasExited && targets[i].MainWindowHandle != IntPtr.Zero)
+                        {
+                            targets[i].CloseMainWindow();
+                        }
+                    }
+                    catch { }
+                }
+
+                Stopwatch gracefulWait = Stopwatch.StartNew();
+                while (gracefulWait.ElapsedMilliseconds < 2200)
+                {
+                    bool anyAlive = false;
+                    for (int i = 0; i < targets.Count; i++)
+                    {
+                        try
+                        {
+                            if (!targets[i].HasExited)
+                            {
+                                anyAlive = true;
+                                break;
+                            }
+                        }
+                        catch { }
+                    }
+                    if (!anyAlive) break;
+                    Thread.Sleep(150);
+                }
+
+                // 2. Force-close any remaining background/headless NavEasy processes holding lockfile
+                for (int i = 0; i < targets.Count; i++)
+                {
+                    Process proc = targets[i];
+                    try
+                    {
+                        if (!proc.HasExited)
+                        {
+                            proc.Kill();
+                            proc.WaitForExit(3000);
+                        }
+                        stopped++;
+                    }
+                    catch
+                    {
+                        // Process may have exited concurrently or require elevation
+                    }
+                    finally
+                    {
+                        try { proc.Dispose(); } catch { }
+                    }
+                }
+
+                if (stopped > 0)
+                {
+                    // Allow Windows to release file/lockfile handles cleanly
+                    Thread.Sleep(450);
                 }
             }
             catch
             {
-                // Non-fatal if OS restricts deleting shortcut
+                // Non-fatal; NSIS and launch flow proceed safely
+            }
+
+            return stopped;
+        }
+
+        private static void EnsureShortcut(string shortcutPath, string exePath)
+        {
+            if (string.IsNullOrEmpty(shortcutPath) || string.IsNullOrEmpty(exePath) || !File.Exists(exePath))
+            {
+                return;
+            }
+            try
+            {
+                string dir = Path.GetDirectoryName(shortcutPath);
+                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                }
+                Type shellType = Type.GetTypeFromProgID("WScript.Shell");
+                if (shellType == null) return;
+                object shell = Activator.CreateInstance(shellType);
+                try
+                {
+                    object shortcut = shellType.InvokeMember(
+                        "CreateShortcut",
+                        BindingFlags.InvokeMethod,
+                        null,
+                        shell,
+                        new object[] { shortcutPath });
+                    if (shortcut != null)
+                    {
+                        try
+                        {
+                            Type scType = shortcut.GetType();
+                            scType.InvokeMember("TargetPath", BindingFlags.SetProperty, null, shortcut, new object[] { exePath });
+                            scType.InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, shortcut, new object[] { Path.GetDirectoryName(exePath) });
+                            scType.InvokeMember("IconLocation", BindingFlags.SetProperty, null, shortcut, new object[] { exePath + ",0" });
+                            scType.InvokeMember("Description", BindingFlags.SetProperty, null, shortcut, new object[] { "NavEasy — by Teltech" });
+                            scType.InvokeMember("Save", BindingFlags.InvokeMethod, null, shortcut, null);
+                        }
+                        finally
+                        {
+                            Marshal.ReleaseComObject(shortcut);
+                        }
+                    }
+                }
+                finally
+                {
+                    Marshal.ReleaseComObject(shell);
+                }
+            }
+            catch
+            {
+                // Non-fatal if OS blocks shortcut creation
+            }
+        }
+
+        private static void ReconcileShortcuts(bool keepDesktop, bool keepStartMenu, string exePath)
+        {
+            try
+            {
+                string userDesktop = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "NavEasy.lnk");
+                string userPrograms = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "NavEasy.lnk");
+
+                if (keepDesktop)
+                {
+                    if (!File.Exists(userDesktop))
+                    {
+                        EnsureShortcut(userDesktop, exePath);
+                    }
+                }
+                else if (File.Exists(userDesktop))
+                {
+                    File.Delete(userDesktop);
+                }
+
+                if (keepStartMenu)
+                {
+                    if (!File.Exists(userPrograms))
+                    {
+                        EnsureShortcut(userPrograms, exePath);
+                    }
+                }
+                else if (File.Exists(userPrograms))
+                {
+                    File.Delete(userPrograms);
+                }
+            }
+            catch
+            {
+                // Non-fatal if OS restricts shortcut updates
             }
         }
 
@@ -1017,6 +1205,8 @@ namespace NavEasySetup
             try
             {
                 if (string.IsNullOrEmpty(exePath) || !File.Exists(exePath)) return;
+                // Ensure no stale NavEasy instance holds the single-instance lockfile before launching
+                StopRunningNavEasyInstances();
                 ProcessStartInfo psi = new ProcessStartInfo();
                 psi.FileName = exePath;
                 psi.WorkingDirectory = Path.GetDirectoryName(exePath);
