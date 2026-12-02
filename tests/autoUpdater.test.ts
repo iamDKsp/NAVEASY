@@ -113,8 +113,8 @@ describe('Auto-Updater Helpers & AppUpdateManager', () => {
       now: () => clock,
     });
 
-    // Configures safe production defaults on the adapter
-    expect(adapter.autoDownload).toBe(true);
+    // Configures safe production defaults on the adapter (manual-triggered download for update UI)
+    expect(adapter.autoDownload).toBe(false);
     expect(adapter.autoInstallOnAppQuit).toBe(true);
     expect(adapter.autoRunAppAfterInstall).toBe(true);
     expect(adapter.allowPrerelease).toBe(false);
@@ -137,6 +137,7 @@ describe('Auto-Updater Helpers & AppUpdateManager', () => {
       releaseName: 'NavEasy 0.2.0',
       releaseDate: '2026-12-01T18:00:00.000Z',
       releaseNotes: '<p>Auto-update pronto!</p>',
+      files: [{ url: 'NavEasy-0.2.0-win-x64.exe', size: 122_457_415 }],
     });
     expect(manager.getState()).toMatchObject({
       status: 'available',
@@ -144,7 +145,14 @@ describe('Auto-Updater Helpers & AppUpdateManager', () => {
       releaseName: 'NavEasy 0.2.0',
       releaseNotes: 'Auto-update pronto!',
       downloadPercent: 0,
+      totalBytes: 122_457_415,
     });
+
+    // User clicks "Atualizar agora" -> explicit downloadUpdate starts downloading
+    const dlRes = await manager.downloadUpdate();
+    expect(dlRes).toEqual({ ok: true });
+    expect(adapter.downloadUpdate).toHaveBeenCalledTimes(1);
+    expect(manager.getState().status).toBe('downloading');
 
     // Progress updates emit first event, throttle tiny rapid steps, and emit >=2% jumps
     clock = 1100;
@@ -262,5 +270,37 @@ describe('Auto-Updater Helpers & AppUpdateManager', () => {
     manager.dispose();
     await vi.advanceTimersByTimeAsync(120_000);
     expect(adapter.checkForUpdates).toHaveBeenCalledTimes(2);
+  });
+
+  it('surfaces downloadUpdate errors while preserving availableVersion for retry', async () => {
+    const adapter = new FakeAutoUpdater();
+    const manager = new AppUpdateManager({
+      currentVersion: '0.2.0',
+      isPackaged: true,
+      adapter,
+    });
+
+    await manager.checkForUpdates({ manual: false });
+    adapter.emit('update-available', {
+      version: '0.3.0',
+      releaseName: 'NavEasy 0.3.0',
+    });
+
+    adapter.downloadUpdate.mockRejectedValueOnce(
+      new Error('sha512 checksum mismatch'),
+    );
+    const failed = await manager.downloadUpdate();
+    expect(failed.ok).toBe(false);
+    expect(failed.error).toContain('SHA-512');
+    expect(manager.getState()).toMatchObject({
+      status: 'error',
+      availableVersion: '0.3.0',
+    });
+
+    const retried = await manager.downloadUpdate();
+    expect(retried).toEqual({ ok: true });
+    expect(manager.getState().status).toBe('downloading');
+
+    manager.dispose();
   });
 });

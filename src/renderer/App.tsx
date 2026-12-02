@@ -5,12 +5,12 @@ import {
   ChevronUp,
   Download,
   Info,
-  RotateCw,
   ShieldAlert,
   X,
   Zap,
 } from 'lucide-react';
 import type {
+  AppUpdateState,
   CreateMockRuleInput,
   CreateProfileInput,
   CreateViewportInput,
@@ -39,9 +39,15 @@ import {
 import { TabBar } from './components/TabBar';
 import { TopBar } from './components/TopBar';
 import {
+  UpdateExperienceOverlay,
+  type UpdateExperiencePhase,
+} from './components/UpdateExperienceOverlay';
+import {
   ViewportStage,
   type StageZoomMode,
 } from './components/ViewportStage';
+
+const UPDATE_REMINDER_INTERVAL_MS = 10 * 60 * 1000; // Pop-up volta automaticamente a cada 10 min até atualizar
 
 const ALLOWED_MOCK_METHODS = new Set<MockHttpMethod>([
   'ALL',
@@ -201,9 +207,192 @@ export const App: React.FC = () => {
     'install' | 'list' | null
   >(null);
   const [remoteModalOpen, setRemoteModalOpen] = useState(false);
-  const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState<
-    string | null
+
+  // Persistent Update Pop-up + Kinetic Reforge Animation state machine
+  // (Pop-up returns automatically after snooze until the update is actually installed)
+  const [previewUpdateState, setPreviewUpdateState] =
+    useState<AppUpdateState | null>(null);
+  const [updateOverlayOpen, setUpdateOverlayOpen] = useState(false);
+  const [updateOverlayPhase, setUpdateOverlayPhase] =
+    useState<UpdateExperiencePhase>('popup');
+  const [updateReminderCount, setUpdateReminderCount] = useState(1);
+  const [updateIsReturning, setUpdateIsReturning] = useState(false);
+  const [nextUpdateReminderAt, setNextUpdateReminderAt] = useState<
+    number | null
   >(null);
+  const seenUpdateVersionRef = useRef<string | null>(null);
+  const prevUpdateStatusRef = useRef<AppUpdateState['status']>(
+    nav.updateState.status,
+  );
+  const updateReminderTimerRef = useRef<number | null>(null);
+
+  const effectiveUpdateState = previewUpdateState ?? nav.updateState;
+  const hasPendingUpdate =
+    effectiveUpdateState.status === 'available' ||
+    effectiveUpdateState.status === 'downloading' ||
+    effectiveUpdateState.status === 'downloaded';
+  const showUpdateExperience =
+    updateOverlayOpen &&
+    (hasPendingUpdate ||
+      (updateOverlayPhase === 'animating' &&
+        effectiveUpdateState.status === 'error'));
+
+  const clearUpdateReminderTimer = useCallback(() => {
+    if (updateReminderTimerRef.current !== null) {
+      window.clearTimeout(updateReminderTimerRef.current);
+      updateReminderTimerRef.current = null;
+    }
+    setNextUpdateReminderAt(null);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (updateReminderTimerRef.current !== null) {
+        window.clearTimeout(updateReminderTimerRef.current);
+        updateReminderTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  // Automatically open persistent update pop-up when a new version is detected
+  useEffect(() => {
+    const status = effectiveUpdateState.status;
+    const prevStatus = prevUpdateStatusRef.current;
+    prevUpdateStatusRef.current = status;
+
+    if (status === 'available' || status === 'downloaded') {
+      const versionKey = effectiveUpdateState.availableVersion ?? 'pending';
+      if (seenUpdateVersionRef.current !== versionKey) {
+        seenUpdateVersionRef.current = versionKey;
+        clearUpdateReminderTimer();
+        setUpdateReminderCount(1);
+        setUpdateIsReturning(false);
+        setUpdateOverlayPhase('popup');
+        setUpdateOverlayOpen(true);
+      } else if (
+        prevStatus === 'downloading' &&
+        status === 'downloaded' &&
+        !updateOverlayOpen
+      ) {
+        clearUpdateReminderTimer();
+        setUpdateIsReturning(true);
+        setUpdateOverlayPhase('popup');
+        setUpdateOverlayOpen(true);
+      }
+      return;
+    }
+
+    if (
+      status === 'idle' ||
+      status === 'not-available' ||
+      status === 'unsupported'
+    ) {
+      seenUpdateVersionRef.current = null;
+      clearUpdateReminderTimer();
+      setUpdateOverlayOpen(false);
+      setUpdateOverlayPhase('popup');
+    }
+  }, [
+    clearUpdateReminderTimer,
+    effectiveUpdateState.availableVersion,
+    effectiveUpdateState.status,
+    updateOverlayOpen,
+  ]);
+
+  // Suspend native WebContentsViews whenever the update pop-up or Kinetic Reforge animation is open
+  useEffect(() => {
+    nav.setOverlayOpen('update-experience', showUpdateExperience);
+    return () => {
+      nav.setOverlayOpen('update-experience', false);
+    };
+  }, [nav.setOverlayOpen, showUpdateExperience]);
+
+  // Dev/QA-only hook (never active in packaged production .exe) for visual verification
+  useEffect(() => {
+    if (nav.updateState.isPackaged || typeof window === 'undefined') return;
+    const w = window as unknown as {
+      __naveasyPreviewUpdate?: (
+        next: AppUpdateState | null,
+        phase?: UpdateExperiencePhase,
+      ) => void;
+    };
+    w.__naveasyPreviewUpdate = (next, phase) => {
+      setPreviewUpdateState(next);
+      if (next && phase) {
+        setUpdateOverlayPhase(phase);
+        setUpdateOverlayOpen(true);
+      } else if (!next) {
+        setUpdateOverlayOpen(false);
+      }
+    };
+    return () => {
+      delete w.__naveasyPreviewUpdate;
+    };
+  }, [nav.updateState.isPackaged]);
+
+  const handleSnoozeUpdate = useCallback(() => {
+    clearUpdateReminderTimer();
+    setUpdateOverlayOpen(false);
+    setUpdateOverlayPhase('popup');
+
+    const returnAt = Date.now() + UPDATE_REMINDER_INTERVAL_MS;
+    setNextUpdateReminderAt(returnAt);
+    updateReminderTimerRef.current = window.setTimeout(() => {
+      updateReminderTimerRef.current = null;
+      setNextUpdateReminderAt(null);
+      setUpdateReminderCount((c) => c + 1);
+      setUpdateIsReturning(true);
+      setUpdateOverlayPhase('popup');
+      setUpdateOverlayOpen(true);
+    }, UPDATE_REMINDER_INTERVAL_MS);
+  }, [clearUpdateReminderTimer]);
+
+  const handleStartUpdateFlow = useCallback(() => {
+    clearUpdateReminderTimer();
+    setUpdateOverlayPhase('animating');
+    setUpdateOverlayOpen(true);
+
+    if (previewUpdateState) return;
+
+    if (
+      nav.updateState.status === 'available' ||
+      nav.updateState.status === 'error'
+    ) {
+      void nav.downloadUpdate();
+    }
+  }, [clearUpdateReminderTimer, nav, previewUpdateState]);
+
+  const handleReopenUpdateFromChip = useCallback(() => {
+    clearUpdateReminderTimer();
+    if (effectiveUpdateState.status === 'downloading') {
+      setUpdateOverlayPhase('animating');
+    } else {
+      setUpdateIsReturning(true);
+      setUpdateOverlayPhase('popup');
+    }
+    setUpdateOverlayOpen(true);
+  }, [clearUpdateReminderTimer, effectiveUpdateState.status]);
+
+  const handleRetryUpdate = useCallback(() => {
+    if (previewUpdateState) return;
+    clearUpdateReminderTimer();
+    setUpdateOverlayPhase('animating');
+    setUpdateOverlayOpen(true);
+    if (nav.updateState.availableVersion) {
+      void nav.downloadUpdate();
+    } else {
+      void nav.checkForUpdates();
+    }
+  }, [clearUpdateReminderTimer, nav, previewUpdateState]);
+
+  const handleInstallAndRestartFromOverlay = useCallback(async () => {
+    if (previewUpdateState) {
+      setPreviewUpdateState(null);
+      setUpdateOverlayOpen(false);
+      return true;
+    }
+    return nav.installUpdateAndRestart();
+  }, [nav, previewUpdateState]);
 
   // Suspend native WebContentsViews whenever the full-screen remote viewer is open
   useEffect(() => {
@@ -548,12 +737,7 @@ export const App: React.FC = () => {
     void nav.createTab();
   }, [nav]);
 
-  const updateReadyKey = nav.updateState.availableVersion ?? 'ready';
-  const showUpdateBanner =
-    nav.updateState.status === 'downloaded' &&
-    dismissedUpdateVersion !== updateReadyKey;
-
-  const layoutVersion = `${nav.activeTabId ?? ''}-${inspectorOpen}-${inspectorDock}-${currentInspectorSize}-${Boolean(nav.notice)}-${showUpdateBanner}-${nav.isElectronBridge}-${stageZoom}-${chromeCollapsed}`;
+  const layoutVersion = `${nav.activeTabId ?? ''}-${inspectorOpen}-${inspectorDock}-${currentInspectorSize}-${Boolean(nav.notice)}-${nav.isElectronBridge}-${stageZoom}-${chromeCollapsed}`;
 
   return (
     <OverlayProvider onOverlayChange={nav.setOverlayOpen}>
@@ -580,7 +764,7 @@ export const App: React.FC = () => {
               }
               remoteActiveSessions={remote.remoteState.activeSessionsCount}
               appVersion={nav.appVersions.app}
-              updateState={nav.updateState}
+              updateState={effectiveUpdateState}
               onSelectTab={(tabId) => void nav.switchTab(tabId)}
               onCreateTab={handleCreateTab}
               onCloseTab={(tabId) => void nav.closeTab(tabId)}
@@ -601,7 +785,7 @@ export const App: React.FC = () => {
               }
               onOpenRemoteAccess={openRemoteModal}
               onCheckForUpdates={() => void nav.checkForUpdates()}
-              onInstallUpdate={() => void nav.installUpdateAndRestart()}
+              onInstallUpdate={handleStartUpdateFlow}
               onOverlayChange={nav.setOverlayOpen}
             />
 
@@ -702,43 +886,6 @@ export const App: React.FC = () => {
                 <strong>Modo Preview Isolado:</strong> bridge{' '}
                 <code className="font-mono">window.naveasy</code> não detectado.
               </span>
-            </div>
-          </div>
-        )}
-
-        {/* Ready-to-install Auto-Update Banner (recalculates WebContentsView bounds via layoutVersion) */}
-        {showUpdateBanner && (
-          <div
-            data-update-banner="true"
-            className="flex shrink-0 items-center justify-between gap-3 border-b border-accent-border bg-accent-soft px-3 py-1.5 text-xs text-accent-text"
-          >
-            <div className="flex min-w-0 items-center gap-2">
-              <Download className="h-4 w-4 shrink-0" />
-              <span className="font-semibold">
-                NavEasy v{nav.updateState.availableVersion ?? 'nova'} pronta para instalar
-              </span>
-              <span className="hidden truncate text-[11px] opacity-85 sm:inline">
-                — reinicie agora ou a atualização será aplicada ao fechar.
-              </span>
-            </div>
-            <div className="flex shrink-0 items-center gap-1.5">
-              <button
-                type="button"
-                data-update-banner-install="true"
-                onClick={() => void nav.installUpdateAndRestart()}
-                className="flex items-center gap-1 rounded-md bg-accent px-2.5 py-1 text-[11px] font-semibold text-accent-fg transition hover:bg-accent-hover"
-              >
-                <RotateCw className="h-3 w-3" />
-                Reiniciar e atualizar
-              </button>
-              <button
-                type="button"
-                onClick={() => setDismissedUpdateVersion(updateReadyKey)}
-                className="rounded p-0.5 opacity-80 transition hover:bg-elevated hover:opacity-100"
-                title="Adiar (será atualizado automaticamente ao fechar)"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
             </div>
           </div>
         )}
@@ -987,6 +1134,28 @@ export const App: React.FC = () => {
                     </span>
                   </button>
                 )}
+                {hasPendingUpdate && !showUpdateExperience && (
+                  <button
+                    type="button"
+                    data-update-footer-chip="true"
+                    onClick={handleReopenUpdateFromChip}
+                    className="flex items-center gap-1.5 rounded border border-ok-border bg-ok-bg px-1.5 py-0.5 font-mono text-[10px] font-semibold text-ok transition hover:opacity-90"
+                    title={
+                      effectiveUpdateState.status === 'downloading'
+                        ? `Baixando NavEasy v${effectiveUpdateState.availableVersion ?? ''} (${effectiveUpdateState.downloadPercent ?? 0}%) — clique para acompanhar`
+                        : nextUpdateReminderAt
+                          ? `NavEasy v${effectiveUpdateState.availableVersion ?? ''} disponível — aviso retorna em ~${Math.max(1, Math.ceil((nextUpdateReminderAt - Date.now()) / 60000))} min. Clique para atualizar agora.`
+                          : `NavEasy v${effectiveUpdateState.availableVersion ?? ''} disponível — clique para atualizar agora`
+                    }
+                  >
+                    <Download className="h-2.5 w-2.5 animate-pulse" />
+                    <span>
+                      {effectiveUpdateState.status === 'downloading'
+                        ? `Baixando v${effectiveUpdateState.availableVersion ?? ''} (${effectiveUpdateState.downloadPercent ?? 0}%)`
+                        : `Atualizar v${effectiveUpdateState.availableVersion ?? ''}`}
+                    </span>
+                  </button>
+                )}
                 <span className="hidden text-ink-subtle sm:inline">
                   NavEasy · Teltech
                 </span>
@@ -1086,6 +1255,21 @@ export const App: React.FC = () => {
             registerFallbackFrameHandler={
               remote.registerViewerFallbackFrameHandler
             }
+          />
+        )}
+
+        {showUpdateExperience && (
+          <UpdateExperienceOverlay
+            updateState={effectiveUpdateState}
+            theme={nav.preferences.theme}
+            soundEnabled={nav.preferences.splashSound}
+            phase={updateOverlayPhase}
+            reminderCount={updateReminderCount}
+            isReturning={updateIsReturning}
+            onSnooze={handleSnoozeUpdate}
+            onStartUpdate={handleStartUpdateFlow}
+            onInstallAndRestart={handleInstallAndRestartFromOverlay}
+            onRetry={handleRetryUpdate}
           />
         )}
       </div>

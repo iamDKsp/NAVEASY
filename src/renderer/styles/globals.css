@@ -366,3 +366,125 @@ html[data-theme="light"] .teltech-symbol-plain {
 ::-webkit-scrollbar-corner {
   background: var(--bg-canvas);
 }
+
+/* ============================================================================
+ * Update Experience Overlay (Persistent Pop-up & Kinetic Reforge Animation)
+ * ============================================================================ */
+
+@keyframes update-modal-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes update-modal-return-pulse {
+  0% {
+    opacity: 0;
+    transform: translateY(22px) scale(0.92);
+  }
+  58% {
+    opacity: 1;
+    transform: translateY(-3px) scale(1.015);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes update-badge-ping {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.55;
+  }
+  70%,
+  100% {
+    transform: scale(1.18);
+    opacity: 0;
+  }
+}
+
+@keyframes update-orbit-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes update-forge-float {
+  0%,
+  100% {
+    transform: translateY(0) scale(1);
+  }
+  50% {
+    transform: translateY(-3px) scale(1.035);
+  }
+}
+
+@keyframes update-forge-snap {
+  0% {
+    transform: scale(0.9);
+  }
+  45% {
+    transform: scale(1.14);
+  }
+  100% {
+    transform: scale(1.02);
+  }
+}
+
+.update-modal-enter {
+  animation: update-modal-in 260ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.update-modal-returning {
+  animation: update-modal-return-pulse 480ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.update-emblem-badge::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border-radius: 14px;
+  border: 1px solid var(--ok-solid);
+  opacity: 0;
+  pointer-events: none;
+  animation: update-badge-ping 2.4s cubic-bezier(0, 0, 0.2, 1) infinite;
+}
+
+.update-orbit-fast {
+  transform-origin: 88px 88px;
+  animation: update-orbit-spin 4.4s linear infinite;
+}
+
+.update-orbit-slow {
+  transform-origin: 88px 88px;
+  animation: update-orbit-spin 16s linear infinite;
+}
+
+.update-forge-float {
+  animation: update-forge-float 2.2s ease-in-out infinite;
+}
+
+.update-forge-snap {
+  animation: update-forge-snap 620ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .update-modal-enter,
+  .update-modal-returning,
+  .update-emblem-badge::after,
+  .update-orbit-fast,
+  .update-orbit-slow,
+  .update-forge-float,
+  .update-forge-snap {
+    animation: none !important;
+  }
+}

@@ -8,6 +8,7 @@ export interface UpdaterInfoLike {
     | string
     | Array<{ version?: string | null; note?: string | null }>
     | null;
+  files?: Array<{ url?: string; size?: number; sha512?: string }> | null;
 }
 
 export interface UpdaterProgressLike {
@@ -234,7 +235,9 @@ export class AppUpdateManager {
     if (this.adapterBound) return;
     this.adapterBound = true;
 
-    adapter.autoDownload = true;
+    // Wait for explicit user confirmation in the persistent update pop-up so the
+    // Kinetic Reforge update animation tracks live download progress on demand.
+    adapter.autoDownload = false;
     adapter.autoInstallOnAppQuit = true;
     adapter.autoRunAppAfterInstall = true;
     adapter.allowPrerelease = false;
@@ -268,6 +271,11 @@ export class AppUpdateManager {
       if (this.disposed) return;
       this.lastProgressEmitAt = 0;
       this.lastProgressPercent = -1;
+      const firstFileSize = Array.isArray(info?.files)
+        ? info.files.find(
+            (f) => typeof f?.size === 'number' && Number.isFinite(f.size) && f.size > 0,
+          )?.size ?? null
+        : null;
       this.setState({
         status: 'available',
         availableVersion: info?.version ?? null,
@@ -283,7 +291,7 @@ export class AppUpdateManager {
         downloadPercent: 0,
         bytesPerSecond: null,
         transferredBytes: 0,
-        totalBytes: null,
+        totalBytes: firstFileSize !== null ? Math.round(firstFileSize) : null,
         checkedAt: this.now(),
         error: null,
       });
@@ -378,7 +386,10 @@ export class AppUpdateManager {
         // Silent background check errors should not alarm the user when offline
         // or before the very first GitHub Release is published.
         console.warn('[NavEasy AutoUpdate] Background check skipped:', friendly);
-        if (this.state.status !== 'downloaded') {
+        if (
+          this.state.status !== 'downloaded' &&
+          this.state.status !== 'available'
+        ) {
           this.setState({
             status: 'idle',
             checkedAt: this.now(),
@@ -443,7 +454,13 @@ export class AppUpdateManager {
     }, initialDelayMs);
 
     this.pollIntervalTimer = setInterval(() => {
-      if (this.state.status === 'downloaded') return;
+      if (
+        this.state.status === 'available' ||
+        this.state.status === 'downloading' ||
+        this.state.status === 'downloaded'
+      ) {
+        return;
+      }
       void this.checkForUpdates({ manual: false });
     }, intervalMs);
   }
@@ -473,6 +490,7 @@ export class AppUpdateManager {
     }
 
     const manual = options?.manual ?? true;
+    const previousStatus = this.state.status;
     this.isManualCheck = manual;
 
     this.setState({
@@ -495,7 +513,7 @@ export class AppUpdateManager {
       } else {
         console.warn('[NavEasy AutoUpdate] Background check failed:', friendly);
         this.setState({
-          status: 'idle',
+          status: previousStatus === 'available' ? 'available' : 'idle',
           checkedAt: this.now(),
           error: null,
         });
@@ -521,11 +539,24 @@ export class AppUpdateManager {
       return { ok: true };
     }
 
+    // User explicitly started the update -> surface any download/integrity errors cleanly
+    this.isManualCheck = true;
+    this.lastProgressEmitAt = 0;
+    this.lastProgressPercent = -1;
+    this.setState({
+      status: 'downloading',
+      downloadPercent: 0,
+      bytesPerSecond: null,
+      transferredBytes: 0,
+      error: null,
+    });
+
     try {
       await this.adapter.downloadUpdate();
       return { ok: true };
     } catch (err) {
       const friendly = formatUpdaterError(err);
+      this.isManualCheck = false;
       this.setState({
         status: 'error',
         error: friendly,
