@@ -59,6 +59,11 @@ export default defineConfig({
           index: resolve(__dirname, 'src/renderer/index.html'),
           splash: resolve(__dirname, 'src/renderer/splash.html'),
           cursorOverlay: resolve(__dirname, 'src/renderer/cursor-overlay.html'),
+          privacyOverlay: resolve(__dirname, 'src/renderer/privacy-overlay.html'),
+          whiteboardOverlay: resolve(
+            __dirname,
+            'src/renderer/whiteboard-overlay.html',
+          ),
         },
       },
     },

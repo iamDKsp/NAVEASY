@@ -37,13 +37,21 @@ import {
   type ProfileKind,
   type ProxyConfig,
   type ProxyMode,
+  type RemoteAccessMode,
   type RemoteChallengePayload,
   type RemoteComboId,
   type RemoteConfigUpdateInput,
   type RemoteDisplayInfo,
+  type RemoteFileChunkReadResult,
+  type RemoteFileChunkWriteResult,
+  type RemoteFileListResult,
   type RemoteInputEvent,
   type RemoteParallelFramePayload,
+  type RemoteSessionPermissions,
   type RemoteStateSnapshot,
+  type RemoteSystemActionId,
+  type RemoteSystemInfo,
+  type RemoteWhiteboardStroke,
   type ReplayRequestInput,
   type ReplayRequestResult,
   type ScreenshotMode,
@@ -175,17 +183,36 @@ export const IPC_CHANNELS = {
   WEBAPPS_LAUNCH: 'naveasy:webapps:launch',
   WEBAPPS_UNINSTALL: 'naveasy:webapps:uninstall',
 
-  // NavEasy Remote (Full-PC Unattended Access + Parallel Mode)
+  // NavEasy Remote (Full-PC AnyDesk Parity + Parallel Mode)
   REMOTE_GET_STATE: 'naveasy:remote:get-state',
   REMOTE_UPDATE_CONFIG: 'naveasy:remote:update-config',
   REMOTE_LIST_DISPLAYS: 'naveasy:remote:list-displays',
   REMOTE_CREATE_CHALLENGE: 'naveasy:remote:create-challenge',
   REMOTE_VERIFY_CHALLENGE: 'naveasy:remote:verify-challenge',
+  REMOTE_APPROVE_INTERACTIVE: 'naveasy:remote:approve-interactive',
+  REMOTE_UPDATE_SESSION_PERMISSIONS: 'naveasy:remote:update-session-permissions',
+  REMOTE_SET_SESSION_FLAGS: 'naveasy:remote:set-session-flags',
   REMOTE_END_SESSION: 'naveasy:remote:end-session',
   REMOTE_INJECT_INPUT: 'naveasy:remote:inject-input',
   REMOTE_CLIPBOARD_WRITE: 'naveasy:remote:clipboard-write',
+  REMOTE_CLIPBOARD_READ: 'naveasy:remote:clipboard-read',
+  REMOTE_LOCAL_CLIPBOARD_READ: 'naveasy:remote:local-clipboard-read',
+  REMOTE_LOCAL_CLIPBOARD_WRITE: 'naveasy:remote:local-clipboard-write',
+  REMOTE_SYSTEM_ACTION: 'naveasy:remote:system-action',
+  REMOTE_GET_SYSTEM_INFO: 'naveasy:remote:get-system-info',
+  REMOTE_SET_PRIVACY_SCREEN: 'naveasy:remote:set-privacy-screen',
+  REMOTE_SET_BLOCK_HOST_INPUT: 'naveasy:remote:set-block-host-input',
+  REMOTE_WHITEBOARD_OP: 'naveasy:remote:whiteboard-op',
+  REMOTE_FS_LIST: 'naveasy:remote:fs-list',
+  REMOTE_FS_MKDIR: 'naveasy:remote:fs-mkdir',
+  REMOTE_FS_READ_CHUNK: 'naveasy:remote:fs-read-chunk',
+  REMOTE_FS_WRITE_CHUNK: 'naveasy:remote:fs-write-chunk',
+  REMOTE_FS_CANCEL_UPLOAD: 'naveasy:remote:fs-cancel-upload',
   REMOTE_SAVE_PEER: 'naveasy:remote:save-peer',
   REMOTE_REMOVE_PEER: 'naveasy:remote:remove-peer',
+  REMOTE_TOGGLE_FAVORITE_PEER: 'naveasy:remote:toggle-favorite-peer',
+  REMOTE_RECORD_RECENT_SESSION: 'naveasy:remote:record-recent-session',
+  REMOTE_NOTIFY_HOST_ATTENTION: 'naveasy:remote:notify-host-attention',
   REMOTE_START_LOCAL_RELAY: 'naveasy:remote:start-local-relay',
   REMOTE_STOP_LOCAL_RELAY: 'naveasy:remote:stop-local-relay',
   REMOTE_START_PARALLEL_STREAM: 'naveasy:remote:start-parallel-stream',
@@ -222,6 +249,8 @@ export const IPC_CHANNELS = {
   EVENT_WEBAPPS_CHANGED: 'naveasy:event:webapps-changed',
   EVENT_REMOTE_STATE_CHANGED: 'naveasy:event:remote-state-changed',
   EVENT_REMOTE_PARALLEL_FRAME: 'naveasy:event:remote-parallel-frame',
+  EVENT_REMOTE_HOST_CLIPBOARD: 'naveasy:event:remote-host-clipboard',
+  EVENT_REMOTE_SECURITY_ESCAPE: 'naveasy:event:remote-security-escape',
   EVENT_UPDATE_STATE: 'naveasy:event:update-state',
 } as const;
 
@@ -1858,10 +1887,132 @@ const VALID_REMOTE_COMBOS = new Set<RemoteComboId>([
   'win',
   'ctrl+c',
   'ctrl+v',
+  'ctrl+x',
+  'ctrl+a',
+  'ctrl+z',
   'alt+tab',
+  'alt+f4',
+  'ctrl+shift+esc',
+  'win+d',
+  'win+r',
+  'win+e',
+  'win+l',
+  'printscreen',
   'esc',
   'del',
 ]);
+
+const VALID_REMOTE_ACCESS_MODES = new Set<RemoteAccessMode>([
+  'unattended',
+  'both',
+  'interactive',
+]);
+
+const VALID_REMOTE_SYSTEM_ACTIONS = new Set<RemoteSystemActionId>([
+  'lock-workstation',
+  'open-task-manager',
+  'restart-pc',
+  'cancel-restart',
+]);
+
+const REMOTE_PERMISSION_KEYS: ReadonlyArray<keyof RemoteSessionPermissions> = [
+  'controlInput',
+  'clipboard',
+  'fileTransfer',
+  'audio',
+  'systemActions',
+  'privacyScreen',
+  'blockHostInput',
+];
+
+export function validateRemotePermissionsPatch(
+  raw: unknown,
+): ValidationResult<Partial<RemoteSessionPermissions>> {
+  if (!isRecord(raw)) {
+    return { ok: false, error: 'Permissions must be an object' };
+  }
+  const out: Partial<RemoteSessionPermissions> = {};
+  for (const key of Object.keys(raw)) {
+    if (
+      !REMOTE_PERMISSION_KEYS.includes(key as keyof RemoteSessionPermissions)
+    ) {
+      return { ok: false, error: `Unknown remote permission key: ${key}` };
+    }
+    const val = raw[key];
+    if (typeof val !== 'boolean') {
+      return { ok: false, error: `Permission "${key}" must be a boolean` };
+    }
+    out[key as keyof RemoteSessionPermissions] = val;
+  }
+  return { ok: true, value: out };
+}
+
+export function validateRemoteSystemAction(
+  raw: unknown,
+): ValidationResult<RemoteSystemActionId> {
+  if (
+    typeof raw !== 'string' ||
+    !VALID_REMOTE_SYSTEM_ACTIONS.has(raw as RemoteSystemActionId)
+  ) {
+    return { ok: false, error: 'Invalid remote system action' };
+  }
+  return { ok: true, value: raw as RemoteSystemActionId };
+}
+
+export function validateRemoteWhiteboardStroke(
+  raw: unknown,
+): ValidationResult<RemoteWhiteboardStroke> {
+  if (!isRecord(raw)) {
+    return { ok: false, error: 'Whiteboard stroke must be an object' };
+  }
+  const idRes = validateId(raw.id, 'stroke.id');
+  if (!idRes.ok) return idRes;
+  const tool = raw.tool;
+  if (
+    tool !== 'pen' &&
+    tool !== 'arrow' &&
+    tool !== 'rect' &&
+    tool !== 'laser'
+  ) {
+    return { ok: false, error: 'Invalid whiteboard tool' };
+  }
+  if (
+    typeof raw.color !== 'string' ||
+    !/^#[0-9a-fA-F]{6}$/.test(raw.color)
+  ) {
+    return { ok: false, error: 'Invalid whiteboard color' };
+  }
+  if (!isFiniteNumber(raw.width) || raw.width < 1 || raw.width > 24) {
+    return { ok: false, error: 'Invalid whiteboard stroke width' };
+  }
+  if (
+    !Array.isArray(raw.points) ||
+    raw.points.length === 0 ||
+    raw.points.length > 512
+  ) {
+    return { ok: false, error: 'Invalid whiteboard stroke points' };
+  }
+  const points: Array<{ x: number; y: number }> = [];
+  for (const pt of raw.points) {
+    if (!isRecord(pt) || !isFiniteNumber(pt.x) || !isFiniteNumber(pt.y)) {
+      return { ok: false, error: 'Invalid whiteboard point coordinates' };
+    }
+    points.push({
+      x: Math.max(0, Math.min(1, pt.x)),
+      y: Math.max(0, Math.min(1, pt.y)),
+    });
+  }
+  return {
+    ok: true,
+    value: {
+      id: idRes.value,
+      tool,
+      color: raw.color,
+      width: Math.round(raw.width),
+      points,
+    },
+  };
+}
 
 export function validateRemoteConfigUpdate(
   raw: unknown,
@@ -1907,6 +2058,25 @@ export function validateRemoteConfigUpdate(
       return { ok: false, error: 'hostEnabled must be a boolean' };
     }
     out.hostEnabled = raw.hostEnabled;
+  }
+
+  if (raw.accessMode !== undefined) {
+    if (
+      typeof raw.accessMode !== 'string' ||
+      !VALID_REMOTE_ACCESS_MODES.has(raw.accessMode as RemoteAccessMode)
+    ) {
+      return {
+        ok: false,
+        error: 'accessMode must be "unattended", "both", or "interactive"',
+      };
+    }
+    out.accessMode = raw.accessMode as RemoteAccessMode;
+  }
+
+  if (raw.defaultPermissions !== undefined) {
+    const permRes = validateRemotePermissionsPatch(raw.defaultPermissions);
+    if (!permRes.ok) return permRes;
+    out.defaultPermissions = permRes.value;
   }
 
   if (raw.independentCursor !== undefined) {
@@ -2236,17 +2406,42 @@ export interface NavEasyApi {
   launchWebApp(appId: string): Promise<{ ok: boolean }>;
   uninstallWebApp(appId: string): Promise<{ ok: boolean }>;
 
-  // NavEasy Remote (Full-PC Unattended Access)
+  // NavEasy Remote (Full-PC AnyDesk Parity + Parallel Mode)
   remoteGetState(): Promise<RemoteStateSnapshot>;
   remoteUpdateConfig(
     patch: RemoteConfigUpdateInput,
   ): Promise<RemoteStateSnapshot>;
   remoteListDisplays(): Promise<RemoteDisplayInfo[]>;
-  remoteCreateChallenge(sessionId: string): Promise<RemoteChallengePayload>;
+  remoteCreateChallenge(
+    sessionId: string,
+    controllerLabel?: string,
+  ): Promise<RemoteChallengePayload>;
   remoteVerifyChallenge(
     sessionId: string,
     proofHex: string,
-  ): Promise<{ ok: boolean; error?: string }>;
+    controllerLabel?: string,
+  ): Promise<{
+    ok: boolean;
+    error?: string;
+    permissions?: RemoteSessionPermissions;
+  }>;
+  remoteApproveInteractive(input: {
+    sessionId: string;
+    controllerLabel: string;
+    permissions: Partial<RemoteSessionPermissions>;
+  }): Promise<{
+    ok: boolean;
+    error?: string;
+    permissions?: RemoteSessionPermissions;
+  }>;
+  remoteUpdateSessionPermissions(
+    sessionId: string,
+    patch: Partial<RemoteSessionPermissions>,
+  ): Promise<{ ok: boolean; permissions?: RemoteSessionPermissions }>;
+  remoteSetSessionFlags(
+    sessionId: string,
+    flags: { lockOnDisconnect?: boolean },
+  ): Promise<{ ok: boolean }>;
   remoteEndSession(sessionId?: string): Promise<{ ok: boolean }>;
   remoteInjectInput(
     sessionId: string,
@@ -2254,12 +2449,78 @@ export interface NavEasyApi {
     event: RemoteInputEvent,
   ): Promise<{ ok: boolean }>;
   remoteWriteClipboard(sessionId: string, text: string): Promise<{ ok: boolean }>;
+  remoteReadClipboard(sessionId: string): Promise<{ ok: boolean; text?: string }>;
+  remoteLocalClipboardRead(): Promise<{ ok: boolean; text: string }>;
+  remoteLocalClipboardWrite(text: string): Promise<{ ok: boolean }>;
+  remoteSystemAction(
+    sessionId: string,
+    action: RemoteSystemActionId,
+  ): Promise<{ ok: boolean; message?: string; error?: string }>;
+  remoteGetSystemInfo(
+    sessionId: string,
+  ): Promise<{ ok: boolean; info?: RemoteSystemInfo; error?: string }>;
+  remoteSetPrivacyScreen(
+    sessionId: string,
+    enabled: boolean,
+  ): Promise<{ ok: boolean; enabled: boolean; error?: string }>;
+  remoteSetBlockHostInput(
+    sessionId: string,
+    blocked: boolean,
+  ): Promise<{ ok: boolean; blocked: boolean; error?: string }>;
+  remoteWhiteboardOp(
+    sessionId: string,
+    sourceId: string,
+    op:
+      | { type: 'stroke'; stroke: RemoteWhiteboardStroke }
+      | { type: 'clear' },
+  ): Promise<{ ok: boolean }>;
+  remoteFsList(
+    sessionId: string,
+    dirPath?: string,
+  ): Promise<RemoteFileListResult>;
+  remoteFsMkdir(
+    sessionId: string,
+    parentPath: string,
+    name: string,
+  ): Promise<{ ok: boolean; createdPath?: string; error?: string }>;
+  remoteFsReadChunk(
+    sessionId: string,
+    filePath: string,
+    offset: number,
+    length: number,
+  ): Promise<RemoteFileChunkReadResult>;
+  remoteFsWriteChunk(input: {
+    sessionId: string;
+    transferId: string;
+    targetDir: string;
+    fileName: string;
+    offset: number;
+    dataBase64: string;
+    totalSize: number;
+    done: boolean;
+  }): Promise<RemoteFileChunkWriteResult>;
+  remoteFsCancelUpload(
+    sessionId: string,
+    transferId: string,
+  ): Promise<{ ok: boolean }>;
   remoteSavePeer(input: {
     deviceId: string;
     label: string;
     relayUrl?: string;
+    favorite?: boolean;
+    group?: string;
+    notes?: string;
   }): Promise<RemoteStateSnapshot>;
   remoteRemovePeer(peerId: string): Promise<RemoteStateSnapshot>;
+  remoteToggleFavoritePeer(peerId: string): Promise<RemoteStateSnapshot>;
+  remoteRecordRecentSession(input: {
+    deviceId: string;
+    label: string;
+    relayUrl?: string;
+    direction: 'outgoing' | 'incoming';
+    durationSec: number;
+  }): Promise<RemoteStateSnapshot>;
+  remoteNotifyHostAttention(reason?: string): Promise<{ ok: boolean }>;
   remoteStartLocalRelay(): Promise<{ ok: boolean; url: string | null }>;
   remoteStopLocalRelay(): Promise<{ ok: boolean }>;
   remoteStartParallelStream(
@@ -2312,6 +2573,10 @@ export interface NavEasyApi {
   onRemoteStateChanged(cb: (state: RemoteStateSnapshot) => void): () => void;
   onRemoteParallelFrame(
     cb: (frame: RemoteParallelFramePayload) => void,
+  ): () => void;
+  onRemoteHostClipboard(cb: (payload: { text: string }) => void): () => void;
+  onRemoteSecurityEscape(
+    cb: (payload: { kind: 'privacy' | 'input-unblock' }) => void,
   ): () => void;
   onUpdateStateChanged(cb: (state: AppUpdateState) => void): () => void;
 }

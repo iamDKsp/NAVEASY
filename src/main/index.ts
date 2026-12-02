@@ -39,6 +39,9 @@ import {
   validateProxyConfig,
   validateRemoteConfigUpdate,
   validateRemoteInputPayload,
+  validateRemotePermissionsPatch,
+  validateRemoteSystemAction,
+  validateRemoteWhiteboardStroke,
   validateRemoveCookieInput,
   validateReplayRequestInput,
   validateScreenshotMode,
@@ -86,6 +89,7 @@ import { CdpNetworkManager } from './cdpNetwork';
 import { LocalLanRelayServer } from './localRelay';
 import { MockEngine } from './mockEngine';
 import { RemoteCursorOverlay } from './remoteCursorOverlay';
+import { RemoteFileTransferManager } from './remoteFileTransfer';
 import {
   DEFAULT_REMOTE_RELAY_URL,
   LEGACY_REMOTE_RELAY_URLS,
@@ -95,6 +99,12 @@ import {
   isParallelSourceId,
   RemoteParallelSurfaceManager,
 } from './remoteParallelSurface';
+import { RemotePrivacyOverlay } from './remotePrivacyOverlay';
+import {
+  collectRemoteSystemInfo,
+  executeRemoteSystemAction,
+} from './remoteSystemInfo';
+import { RemoteWhiteboardOverlay } from './remoteWhiteboardOverlay';
 import { Win32InputController } from './win32Input';
 import {
   DEFAULT_APP_PREFERENCES,
@@ -140,8 +150,13 @@ let webAppManager: WebAppManager | null = null;
 let remoteManager: RemoteManager | null = null;
 let win32InputController: Win32InputController | null = null;
 let remoteCursorOverlay: RemoteCursorOverlay | null = null;
+let remotePrivacyOverlay: RemotePrivacyOverlay | null = null;
+let remoteWhiteboardOverlay: RemoteWhiteboardOverlay | null = null;
+let remoteFileTransfer: RemoteFileTransferManager | null = null;
 let remoteParallelSurface: RemoteParallelSurfaceManager | null = null;
 let localLanRelay: LocalLanRelayServer | null = null;
+let hostClipboardPollTimer: ReturnType<typeof setInterval> | null = null;
+let lastHostClipboardText = '';
 let appUpdateManager: AppUpdateManager | null = null;
 let cachedRemoteDisplays: RemoteDisplayInfo[] = [];
 const openWebAppWindows = new Map<string, BrowserWindow>();
@@ -641,6 +656,12 @@ function ensureAppUpdateManager(): AppUpdateManager {
 function ensureWin32Input(): Win32InputController {
   if (!win32InputController) {
     win32InputController = new Win32InputController();
+    win32InputController.onEmergencyUnblock(() => {
+      remoteManager?.clearAllHostInputBlockedFlags();
+      sendToRenderer(IPC_CHANNELS.EVENT_REMOTE_SECURITY_ESCAPE, {
+        kind: 'input-unblock',
+      });
+    });
   }
   return win32InputController;
 }
@@ -650,6 +671,91 @@ function ensureRemoteCursorOverlay(): RemoteCursorOverlay {
     remoteCursorOverlay = new RemoteCursorOverlay();
   }
   return remoteCursorOverlay;
+}
+
+function ensureRemotePrivacyOverlay(): RemotePrivacyOverlay {
+  if (!remotePrivacyOverlay) {
+    remotePrivacyOverlay = new RemotePrivacyOverlay();
+    remotePrivacyOverlay.setOnEmergencyExit(() => {
+      remoteManager?.clearAllPrivacyFlags();
+      sendToRenderer(IPC_CHANNELS.EVENT_REMOTE_SECURITY_ESCAPE, {
+        kind: 'privacy',
+      });
+    });
+  }
+  return remotePrivacyOverlay;
+}
+
+function ensureRemoteWhiteboardOverlay(): RemoteWhiteboardOverlay {
+  if (!remoteWhiteboardOverlay) {
+    remoteWhiteboardOverlay = new RemoteWhiteboardOverlay();
+  }
+  return remoteWhiteboardOverlay;
+}
+
+function ensureRemoteFileTransfer(): RemoteFileTransferManager {
+  if (!remoteFileTransfer) {
+    remoteFileTransfer = new RemoteFileTransferManager();
+  }
+  return remoteFileTransfer;
+}
+
+function syncHostSecurityOverlays(): void {
+  const rm = remoteManager;
+  const needPrivacy = Boolean(rm && rm.hasAnyAuthorizedSession() && rm.hasAnyPrivacyActive());
+  const needBlockInput = Boolean(
+    rm && rm.hasAnyAuthorizedSession() && rm.hasAnyHostInputBlocked(),
+  );
+
+  if (remotePrivacyOverlay || needPrivacy) {
+    ensureRemotePrivacyOverlay().setEnabled(needPrivacy);
+  }
+  if (win32InputController || needBlockInput) {
+    ensureWin32Input().setLocalInputBlocked(needBlockInput);
+  }
+}
+
+function syncHostClipboardWatcher(): void {
+  const active = Boolean(remoteManager?.hasAnyAuthorizedSession());
+  if (!active) {
+    if (hostClipboardPollTimer) {
+      clearInterval(hostClipboardPollTimer);
+      hostClipboardPollTimer = null;
+    }
+    return;
+  }
+  if (hostClipboardPollTimer) return;
+  void Promise.resolve(clipboard.readText())
+    .then((initial) => {
+      lastHostClipboardText = typeof initial === 'string' ? initial : '';
+    })
+    .catch(() => {
+      lastHostClipboardText = '';
+    });
+  hostClipboardPollTimer = setInterval(() => {
+    if (!remoteManager?.hasAnyAuthorizedSession()) {
+      syncHostClipboardWatcher();
+      return;
+    }
+    void Promise.resolve(clipboard.readText())
+      .then((raw) => {
+        const current = typeof raw === 'string' ? raw : '';
+        if (
+          current &&
+          current !== lastHostClipboardText &&
+          current.length <= 64 * 1024
+        ) {
+          lastHostClipboardText = current;
+          sendToRenderer(IPC_CHANNELS.EVENT_REMOTE_HOST_CLIPBOARD, {
+            text: current,
+          });
+        }
+      })
+      .catch(() => {
+        // Ignore transient clipboard lock on Windows
+      });
+  }, 750);
+  hostClipboardPollTimer.unref();
 }
 
 function ensureRemoteParallelSurface(): RemoteParallelSurfaceManager {
@@ -2562,7 +2668,7 @@ function registerIpcHandlers(): void {
     return { ok: ensureWebAppManager().uninstall(appId) };
   });
 
-  // NavEasy Remote (Full-PC Unattended Remote Access)
+  // NavEasy Remote (Full-PC AnyDesk Parity + Parallel Mode)
   handle(IPC_CHANNELS.REMOTE_GET_STATE, () => {
     return ensureRemoteManager().getPublicState();
   });
@@ -2573,8 +2679,12 @@ function registerIpcHandlers(): void {
     if (!next.hostEnabled) {
       win32InputController?.dispose();
       remoteCursorOverlay?.hide();
+      remotePrivacyOverlay?.hideAll();
+      remoteWhiteboardOverlay?.clear();
+      remoteFileTransfer?.dispose();
       remoteParallelSurface?.dispose();
       remoteParallelSurface = null;
+      syncHostClipboardWatcher();
     } else if (!next.independentCursor) {
       remoteCursorOverlay?.hide();
     }
@@ -2585,45 +2695,163 @@ function registerIpcHandlers(): void {
     return listRemoteDisplays();
   });
 
-  handle(IPC_CHANNELS.REMOTE_CREATE_CHALLENGE, (rawSessionId: unknown) => {
-    const sessionId = unwrapValidation(validateId(rawSessionId, 'sessionId'));
-    return ensureRemoteManager().createChallenge(sessionId);
+  handle(IPC_CHANNELS.REMOTE_CREATE_CHALLENGE, (rawPayload: unknown) => {
+    if (typeof rawPayload === 'string') {
+      const sessionId = unwrapValidation(validateId(rawPayload, 'sessionId'));
+      return ensureRemoteManager().createChallenge(sessionId);
+    }
+    if (!rawPayload || typeof rawPayload !== 'object') {
+      throw new Error('Invalid challenge payload');
+    }
+    const rec = rawPayload as { sessionId?: unknown; controllerLabel?: unknown };
+    const sessionId = unwrapValidation(validateId(rec.sessionId, 'sessionId'));
+    const label =
+      typeof rec.controllerLabel === 'string'
+        ? rec.controllerLabel.slice(0, 48)
+        : undefined;
+    return ensureRemoteManager().createChallenge(sessionId, label);
   });
 
   handle(IPC_CHANNELS.REMOTE_VERIFY_CHALLENGE, (rawPayload: unknown) => {
     if (!rawPayload || typeof rawPayload !== 'object') {
       throw new Error('Invalid challenge verify payload');
     }
-    const rec = rawPayload as { sessionId?: unknown; proofHex?: unknown };
+    const rec = rawPayload as {
+      sessionId?: unknown;
+      proofHex?: unknown;
+      controllerLabel?: unknown;
+    };
     const sessionId = unwrapValidation(validateId(rec.sessionId, 'sessionId'));
     if (typeof rec.proofHex !== 'string') {
       return { ok: false, error: 'Prova criptográfica inválida.' };
     }
-    const res = ensureRemoteManager().verifyChallenge(sessionId, rec.proofHex);
+    const label =
+      typeof rec.controllerLabel === 'string'
+        ? rec.controllerLabel.slice(0, 48)
+        : undefined;
+    const res = ensureRemoteManager().verifyChallenge(
+      sessionId,
+      rec.proofHex,
+      label,
+    );
     if (res.ok) {
       ensureWin32Input().ensureStarted();
+      syncHostClipboardWatcher();
     }
     return res;
   });
 
+  handle(IPC_CHANNELS.REMOTE_APPROVE_INTERACTIVE, (rawPayload: unknown) => {
+    if (!rawPayload || typeof rawPayload !== 'object') {
+      throw new Error('Invalid interactive approval payload');
+    }
+    const rec = rawPayload as {
+      sessionId?: unknown;
+      controllerLabel?: unknown;
+      permissions?: unknown;
+    };
+    const sessionId = unwrapValidation(validateId(rec.sessionId, 'sessionId'));
+    const controllerLabel =
+      typeof rec.controllerLabel === 'string' && rec.controllerLabel.trim()
+        ? rec.controllerLabel.trim().slice(0, 48)
+        : 'Cliente Remoto';
+    const permissions = rec.permissions
+      ? unwrapValidation(validateRemotePermissionsPatch(rec.permissions))
+      : undefined;
+    const res = ensureRemoteManager().approveInteractiveSession({
+      sessionId,
+      controllerLabel,
+      permissions,
+    });
+    if (res.ok) {
+      ensureWin32Input().ensureStarted();
+      syncHostClipboardWatcher();
+    }
+    return res;
+  });
+
+  handle(
+    IPC_CHANNELS.REMOTE_UPDATE_SESSION_PERMISSIONS,
+    (rawPayload: unknown) => {
+      if (!rawPayload || typeof rawPayload !== 'object') {
+        throw new Error('Invalid session permissions payload');
+      }
+      const rec = rawPayload as { sessionId?: unknown; patch?: unknown };
+      const sessionId = unwrapValidation(validateId(rec.sessionId, 'sessionId'));
+      const patch = unwrapValidation(validateRemotePermissionsPatch(rec.patch));
+      const updated = ensureRemoteManager().updateSessionPermissions(
+        sessionId,
+        patch,
+      );
+      syncHostSecurityOverlays();
+      return {
+        ok: Boolean(updated),
+        ...(updated ? { permissions: updated } : {}),
+      };
+    },
+  );
+
+  handle(IPC_CHANNELS.REMOTE_SET_SESSION_FLAGS, (rawPayload: unknown) => {
+    if (!rawPayload || typeof rawPayload !== 'object') {
+      throw new Error('Invalid session flags payload');
+    }
+    const rec = rawPayload as {
+      sessionId?: unknown;
+      flags?: { lockOnDisconnect?: unknown };
+    };
+    const sessionId = unwrapValidation(validateId(rec.sessionId, 'sessionId'));
+    const rm = ensureRemoteManager();
+    if (!rm.isSessionAuthorized(sessionId)) {
+      return { ok: false };
+    }
+    const lockOnDisconnect =
+      typeof rec.flags?.lockOnDisconnect === 'boolean'
+        ? rec.flags.lockOnDisconnect
+        : undefined;
+    if (lockOnDisconnect !== undefined && !rm.hasSessionPermission(sessionId, 'systemActions')) {
+      return { ok: false };
+    }
+    rm.setSessionFlags(sessionId, { lockOnDisconnect });
+    return { ok: true };
+  });
+
   handle(IPC_CHANNELS.REMOTE_END_SESSION, (rawSessionId?: unknown) => {
     const rm = ensureRemoteManager();
+    let shouldLockOnDisconnect = false;
     if (
       rawSessionId !== undefined &&
       rawSessionId !== null &&
       rawSessionId !== ''
     ) {
       const sessionId = unwrapValidation(validateId(rawSessionId, 'sessionId'));
-      rm.endSession(sessionId);
+      const ended = rm.endSession(sessionId);
+      if (ended?.lockOnDisconnect && ended.permissions.systemActions) {
+        shouldLockOnDisconnect = true;
+      }
       remoteParallelSurface?.stopSessionStream(sessionId);
+      remoteFileTransfer?.cleanupSession(sessionId);
     } else {
-      rm.endAllSessions();
+      const endedList = rm.endAllSessions();
+      shouldLockOnDisconnect = endedList.some(
+        (s) => s.lockOnDisconnect && s.permissions.systemActions,
+      );
       remoteParallelSurface?.dispose();
       remoteParallelSurface = null;
+      remoteFileTransfer?.dispose();
     }
+
+    syncHostSecurityOverlays();
+    syncHostClipboardWatcher();
+
+    if (shouldLockOnDisconnect) {
+      executeRemoteSystemAction('lock-workstation', win32InputController);
+    }
+
     if (!rm.hasAnyAuthorizedSession()) {
       win32InputController?.dispose();
       remoteCursorOverlay?.hide();
+      remotePrivacyOverlay?.hideAll();
+      remoteWhiteboardOverlay?.clear();
     }
     return { ok: true };
   });
@@ -2633,7 +2861,7 @@ function registerIpcHandlers(): void {
       validateRemoteInputPayload(rawPayload),
     );
     const rm = ensureRemoteManager();
-    if (!rm.isSessionAuthorized(sessionId)) {
+    if (!rm.hasSessionPermission(sessionId, 'controlInput')) {
       return { ok: false };
     }
     if (isParallelSourceId(sourceId)) {
@@ -2699,7 +2927,7 @@ function registerIpcHandlers(): void {
         action?: unknown;
       };
       const sessionId = unwrapValidation(validateId(rec.sessionId, 'sessionId'));
-      if (!ensureRemoteManager().isSessionAuthorized(sessionId)) {
+      if (!ensureRemoteManager().hasSessionPermission(sessionId, 'controlInput')) {
         return { ok: false };
       }
       if (typeof rec.sourceId !== 'string' || !isParallelSourceId(rec.sourceId)) {
@@ -2730,14 +2958,279 @@ function registerIpcHandlers(): void {
     }
     const rec = rawPayload as { sessionId?: unknown; text?: unknown };
     const sessionId = unwrapValidation(validateId(rec.sessionId, 'sessionId'));
-    if (!ensureRemoteManager().isSessionAuthorized(sessionId)) {
+    if (!ensureRemoteManager().hasSessionPermission(sessionId, 'clipboard')) {
       return { ok: false };
     }
     if (typeof rec.text !== 'string' || rec.text.length > 64 * 1024) {
       return { ok: false };
     }
+    lastHostClipboardText = rec.text;
     clipboard.writeText(rec.text);
     return { ok: true };
+  });
+
+  handle(IPC_CHANNELS.REMOTE_CLIPBOARD_READ, async (rawSessionId: unknown) => {
+    const sessionId = unwrapValidation(validateId(rawSessionId, 'sessionId'));
+    if (!ensureRemoteManager().hasSessionPermission(sessionId, 'clipboard')) {
+      return { ok: false };
+    }
+    try {
+      const raw = await Promise.resolve(clipboard.readText());
+      const text = typeof raw === 'string' ? raw : '';
+      return { ok: true, text: text.slice(0, 64 * 1024) };
+    } catch {
+      return { ok: false };
+    }
+  });
+
+  handle(IPC_CHANNELS.REMOTE_LOCAL_CLIPBOARD_READ, async () => {
+    try {
+      const raw = await Promise.resolve(clipboard.readText());
+      const text = typeof raw === 'string' ? raw : '';
+      return { ok: true, text: text.slice(0, 64 * 1024) };
+    } catch {
+      return { ok: false, text: '' };
+    }
+  });
+
+  handle(IPC_CHANNELS.REMOTE_LOCAL_CLIPBOARD_WRITE, (rawText: unknown) => {
+    if (typeof rawText !== 'string' || rawText.length > 64 * 1024) {
+      return { ok: false };
+    }
+    try {
+      clipboard.writeText(rawText);
+      return { ok: true };
+    } catch {
+      return { ok: false };
+    }
+  });
+
+  handle(IPC_CHANNELS.REMOTE_SYSTEM_ACTION, (rawPayload: unknown) => {
+    if (!rawPayload || typeof rawPayload !== 'object') {
+      throw new Error('Invalid system action payload');
+    }
+    const rec = rawPayload as { sessionId?: unknown; action?: unknown };
+    const sessionId = unwrapValidation(validateId(rec.sessionId, 'sessionId'));
+    const action = unwrapValidation(validateRemoteSystemAction(rec.action));
+    if (!ensureRemoteManager().hasSessionPermission(sessionId, 'systemActions')) {
+      return {
+        ok: false,
+        error: 'Ações de sistema não estão permitidas nesta sessão.',
+      };
+    }
+    return executeRemoteSystemAction(action, win32InputController);
+  });
+
+  handle(IPC_CHANNELS.REMOTE_GET_SYSTEM_INFO, (rawSessionId: unknown) => {
+    const sessionId = unwrapValidation(validateId(rawSessionId, 'sessionId'));
+    if (!ensureRemoteManager().isSessionAuthorized(sessionId)) {
+      return { ok: false, error: 'Sessão não autorizada.' };
+    }
+    const physicalCount = screen.getAllDisplays().length;
+    return { ok: true, info: collectRemoteSystemInfo(physicalCount) };
+  });
+
+  handle(IPC_CHANNELS.REMOTE_SET_PRIVACY_SCREEN, (rawPayload: unknown) => {
+    if (!rawPayload || typeof rawPayload !== 'object') {
+      throw new Error('Invalid privacy screen payload');
+    }
+    const rec = rawPayload as { sessionId?: unknown; enabled?: unknown };
+    const sessionId = unwrapValidation(validateId(rec.sessionId, 'sessionId'));
+    const enabled = Boolean(rec.enabled);
+    const rm = ensureRemoteManager();
+    if (!rm.isSessionAuthorized(sessionId)) {
+      return { ok: false, enabled: false, error: 'Sessão não autorizada.' };
+    }
+    if (enabled && !rm.hasSessionPermission(sessionId, 'privacyScreen')) {
+      return {
+        ok: false,
+        enabled: false,
+        error: 'Modo Privacidade não está permitido nesta sessão.',
+      };
+    }
+    rm.setSessionFlags(sessionId, { privacyActive: enabled });
+    syncHostSecurityOverlays();
+    return { ok: true, enabled: ensureRemotePrivacyOverlay().isActive() };
+  });
+
+  handle(IPC_CHANNELS.REMOTE_SET_BLOCK_HOST_INPUT, (rawPayload: unknown) => {
+    if (!rawPayload || typeof rawPayload !== 'object') {
+      throw new Error('Invalid block host input payload');
+    }
+    const rec = rawPayload as { sessionId?: unknown; blocked?: unknown };
+    const sessionId = unwrapValidation(validateId(rec.sessionId, 'sessionId'));
+    const blocked = Boolean(rec.blocked);
+    const rm = ensureRemoteManager();
+    if (!rm.isSessionAuthorized(sessionId)) {
+      return { ok: false, blocked: false, error: 'Sessão não autorizada.' };
+    }
+    if (blocked && !rm.hasSessionPermission(sessionId, 'blockHostInput')) {
+      return {
+        ok: false,
+        blocked: false,
+        error: 'Bloqueio de entrada local não está permitido nesta sessão.',
+      };
+    }
+    rm.setSessionFlags(sessionId, { hostInputBlocked: blocked });
+    syncHostSecurityOverlays();
+    return { ok: true, blocked: ensureWin32Input().isLocalInputBlocked() };
+  });
+
+  handle(IPC_CHANNELS.REMOTE_WHITEBOARD_OP, async (rawPayload: unknown) => {
+    if (!rawPayload || typeof rawPayload !== 'object') {
+      throw new Error('Invalid whiteboard payload');
+    }
+    const rec = rawPayload as {
+      sessionId?: unknown;
+      sourceId?: unknown;
+      op?: { type?: unknown; stroke?: unknown };
+    };
+    const sessionId = unwrapValidation(validateId(rec.sessionId, 'sessionId'));
+    if (!ensureRemoteManager().isSessionAuthorized(sessionId)) {
+      return { ok: false };
+    }
+    if (!rec.op || typeof rec.op !== 'object') return { ok: false };
+    if (rec.op.type === 'clear') {
+      remoteWhiteboardOverlay?.clear();
+      return { ok: true };
+    }
+    if (rec.op.type === 'stroke') {
+      const stroke = unwrapValidation(
+        validateRemoteWhiteboardStroke(rec.op.stroke),
+      );
+      if (cachedRemoteDisplays.length === 0) {
+        await listRemoteDisplays();
+      }
+      const sourceId = typeof rec.sourceId === 'string' ? rec.sourceId : '';
+      const display = cachedRemoteDisplays.find((d) => d.sourceId === sourceId);
+      ensureRemoteWhiteboardOverlay().addStroke(stroke, display);
+      return { ok: true };
+    }
+    return { ok: false };
+  });
+
+  handle(IPC_CHANNELS.REMOTE_FS_LIST, (rawPayload: unknown) => {
+    if (!rawPayload || typeof rawPayload !== 'object') {
+      throw new Error('Invalid fs list payload');
+    }
+    const rec = rawPayload as { sessionId?: unknown; dirPath?: unknown };
+    const sessionId = unwrapValidation(validateId(rec.sessionId, 'sessionId'));
+    if (!ensureRemoteManager().hasSessionPermission(sessionId, 'fileTransfer')) {
+      return {
+        ok: false,
+        path: '',
+        parentPath: null,
+        entries: [],
+        roots: [],
+        shortcuts: [],
+        error: 'Transferência de arquivos não permitida nesta sessão.',
+      };
+    }
+    const dirPath =
+      typeof rec.dirPath === 'string' ? rec.dirPath.slice(0, 1024) : undefined;
+    return ensureRemoteFileTransfer().listDirectory(dirPath);
+  });
+
+  handle(IPC_CHANNELS.REMOTE_FS_MKDIR, (rawPayload: unknown) => {
+    if (!rawPayload || typeof rawPayload !== 'object') {
+      throw new Error('Invalid fs mkdir payload');
+    }
+    const rec = rawPayload as {
+      sessionId?: unknown;
+      parentPath?: unknown;
+      name?: unknown;
+    };
+    const sessionId = unwrapValidation(validateId(rec.sessionId, 'sessionId'));
+    if (!ensureRemoteManager().hasSessionPermission(sessionId, 'fileTransfer')) {
+      return { ok: false, error: 'Transferência de arquivos não permitida.' };
+    }
+    if (typeof rec.parentPath !== 'string' || typeof rec.name !== 'string') {
+      return { ok: false, error: 'Parâmetros inválidos.' };
+    }
+    return ensureRemoteFileTransfer().createDirectory(
+      rec.parentPath.slice(0, 1024),
+      rec.name.slice(0, 200),
+    );
+  });
+
+  handle(IPC_CHANNELS.REMOTE_FS_READ_CHUNK, (rawPayload: unknown) => {
+    if (!rawPayload || typeof rawPayload !== 'object') {
+      throw new Error('Invalid fs read chunk payload');
+    }
+    const rec = rawPayload as {
+      sessionId?: unknown;
+      filePath?: unknown;
+      offset?: unknown;
+      length?: unknown;
+    };
+    const sessionId = unwrapValidation(validateId(rec.sessionId, 'sessionId'));
+    if (!ensureRemoteManager().hasSessionPermission(sessionId, 'fileTransfer')) {
+      return { ok: false, error: 'Transferência de arquivos não permitida.' };
+    }
+    if (
+      typeof rec.filePath !== 'string' ||
+      typeof rec.offset !== 'number' ||
+      typeof rec.length !== 'number'
+    ) {
+      return { ok: false, error: 'Parâmetros de leitura inválidos.' };
+    }
+    return ensureRemoteFileTransfer().readFileChunk(
+      rec.filePath.slice(0, 1024),
+      rec.offset,
+      rec.length,
+    );
+  });
+
+  handle(IPC_CHANNELS.REMOTE_FS_WRITE_CHUNK, (rawPayload: unknown) => {
+    if (!rawPayload || typeof rawPayload !== 'object') {
+      throw new Error('Invalid fs write chunk payload');
+    }
+    const rec = rawPayload as {
+      sessionId?: unknown;
+      transferId?: unknown;
+      targetDir?: unknown;
+      fileName?: unknown;
+      offset?: unknown;
+      dataBase64?: unknown;
+      totalSize?: unknown;
+      done?: unknown;
+    };
+    const sessionId = unwrapValidation(validateId(rec.sessionId, 'sessionId'));
+    const transferId = unwrapValidation(validateId(rec.transferId, 'transferId'));
+    if (!ensureRemoteManager().hasSessionPermission(sessionId, 'fileTransfer')) {
+      return { ok: false, error: 'Transferência de arquivos não permitida.' };
+    }
+    if (
+      typeof rec.targetDir !== 'string' ||
+      typeof rec.fileName !== 'string' ||
+      typeof rec.offset !== 'number' ||
+      typeof rec.dataBase64 !== 'string' ||
+      typeof rec.totalSize !== 'number'
+    ) {
+      return { ok: false, error: 'Parâmetros de envio inválidos.' };
+    }
+    return ensureRemoteFileTransfer().writeUploadChunk({
+      sessionId,
+      transferId,
+      targetDir: rec.targetDir.slice(0, 1024),
+      fileName: rec.fileName.slice(0, 200),
+      offset: rec.offset,
+      dataBase64: rec.dataBase64,
+      totalSize: rec.totalSize,
+      done: Boolean(rec.done),
+    });
+  });
+
+  handle(IPC_CHANNELS.REMOTE_FS_CANCEL_UPLOAD, (rawPayload: unknown) => {
+    if (!rawPayload || typeof rawPayload !== 'object') {
+      throw new Error('Invalid fs cancel payload');
+    }
+    const rec = rawPayload as { sessionId?: unknown; transferId?: unknown };
+    const sessionId = unwrapValidation(validateId(rec.sessionId, 'sessionId'));
+    const transferId = unwrapValidation(validateId(rec.transferId, 'transferId'));
+    return {
+      ok: ensureRemoteFileTransfer().cancelUpload(sessionId, transferId),
+    };
   });
 
   handle(IPC_CHANNELS.REMOTE_SAVE_PEER, (rawPayload: unknown) => {
@@ -2748,6 +3241,9 @@ function registerIpcHandlers(): void {
       deviceId?: unknown;
       label?: unknown;
       relayUrl?: unknown;
+      favorite?: unknown;
+      group?: unknown;
+      notes?: unknown;
     };
     if (typeof rec.deviceId !== 'string' || rec.deviceId.trim().length < 6) {
       throw new Error('Invalid remote device ID');
@@ -2762,12 +3258,62 @@ function registerIpcHandlers(): void {
       deviceId: rec.deviceId,
       label,
       relayUrl,
+      ...(typeof rec.favorite === 'boolean' ? { favorite: rec.favorite } : {}),
+      ...(typeof rec.group === 'string' ? { group: rec.group.slice(0, 32) } : {}),
+      ...(typeof rec.notes === 'string' ? { notes: rec.notes.slice(0, 200) } : {}),
     });
   });
 
   handle(IPC_CHANNELS.REMOTE_REMOVE_PEER, (rawPeerId: unknown) => {
     const peerId = unwrapValidation(validateId(rawPeerId, 'peerId'));
     return ensureRemoteManager().removePeer(peerId);
+  });
+
+  handle(IPC_CHANNELS.REMOTE_TOGGLE_FAVORITE_PEER, (rawPeerId: unknown) => {
+    const peerId = unwrapValidation(validateId(rawPeerId, 'peerId'));
+    return ensureRemoteManager().toggleFavoritePeer(peerId);
+  });
+
+  handle(IPC_CHANNELS.REMOTE_RECORD_RECENT_SESSION, (rawPayload: unknown) => {
+    if (!rawPayload || typeof rawPayload !== 'object') {
+      throw new Error('Invalid recent session payload');
+    }
+    const rec = rawPayload as {
+      deviceId?: unknown;
+      label?: unknown;
+      relayUrl?: unknown;
+      direction?: unknown;
+      durationSec?: unknown;
+    };
+    if (
+      typeof rec.deviceId !== 'string' ||
+      (rec.direction !== 'outgoing' && rec.direction !== 'incoming')
+    ) {
+      throw new Error('Invalid recent session fields');
+    }
+    return ensureRemoteManager().recordRecentSession({
+      deviceId: rec.deviceId.slice(0, 32),
+      label:
+        typeof rec.label === 'string' ? rec.label.slice(0, 48) : rec.deviceId,
+      relayUrl:
+        typeof rec.relayUrl === 'string' && rec.relayUrl.trim()
+          ? rec.relayUrl.trim()
+          : undefined,
+      direction: rec.direction,
+      durationSec:
+        typeof rec.durationSec === 'number' && Number.isFinite(rec.durationSec)
+          ? rec.durationSec
+          : 0,
+    });
+  });
+
+  handle(IPC_CHANNELS.REMOTE_NOTIFY_HOST_ATTENTION, () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      try {
+        mainWindow.flashFrame(true);
+      } catch {}
+    }
+    return { ok: true };
   });
 
   handle(IPC_CHANNELS.REMOTE_START_LOCAL_RELAY, async () => {
@@ -2831,11 +3377,25 @@ function disposeManagers(): void {
   downloadManager?.dispose();
   downloadManager = null;
 
+  if (hostClipboardPollTimer) {
+    clearInterval(hostClipboardPollTimer);
+    hostClipboardPollTimer = null;
+  }
+
   win32InputController?.dispose();
   win32InputController = null;
 
   remoteCursorOverlay?.dispose();
   remoteCursorOverlay = null;
+
+  remotePrivacyOverlay?.dispose();
+  remotePrivacyOverlay = null;
+
+  remoteWhiteboardOverlay?.dispose();
+  remoteWhiteboardOverlay = null;
+
+  remoteFileTransfer?.dispose();
+  remoteFileTransfer = null;
 
   remoteParallelSurface?.dispose();
   remoteParallelSurface = null;

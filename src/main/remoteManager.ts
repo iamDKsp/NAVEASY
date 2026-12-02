@@ -2,11 +2,16 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type {
-  RemoteChallengePayload,
-  RemoteConfigUpdateInput,
-  RemoteSavedPeer,
-  RemoteStateSnapshot,
+import {
+  DEFAULT_REMOTE_PERMISSIONS,
+  type RemoteAccessMode,
+  type RemoteActiveSessionInfo,
+  type RemoteChallengePayload,
+  type RemoteConfigUpdateInput,
+  type RemoteRecentSession,
+  type RemoteSavedPeer,
+  type RemoteSessionPermissions,
+  type RemoteStateSnapshot,
 } from '../shared/types';
 import {
   DEFAULT_REMOTE_RELAY_URL,
@@ -22,25 +27,30 @@ export {
 };
 
 export const PBKDF2_ITERATIONS = 120_000;
-const CHALLENGE_TTL_MS = 30_000;
+const CHALLENGE_TTL_MS = 60_000;
 const MAX_FAILED_ATTEMPTS = 5;
 const LOCKOUT_WINDOW_MS = 60_000;
-const MAX_SAVED_PEERS = 24;
+const MAX_SAVED_PEERS = 40;
+const MAX_RECENT_SESSIONS = 20;
 
 interface PersistedRemoteConfig {
   deviceId: string;
   deviceName: string;
   relayUrl: string;
   hostEnabled: boolean;
+  accessMode: RemoteAccessMode;
+  defaultPermissions: RemoteSessionPermissions;
   independentCursor: boolean;
   passwordSalt: string | null;
   passwordKeyHex: string | null;
   savedPeers: RemoteSavedPeer[];
+  recentSessions: RemoteRecentSession[];
 }
 
 interface PendingChallenge {
   nonce: string;
   expiresAt: number;
+  controllerLabel: string;
 }
 
 export function generateNumericDeviceId(): string {
@@ -75,13 +85,48 @@ export function computeChallengeHmacHex(
   return crypto.createHmac('sha256', keyBuf).update(nonce, 'utf8').digest('hex');
 }
 
+function mergePermissions(
+  base: RemoteSessionPermissions,
+  patch?: Partial<RemoteSessionPermissions>,
+): RemoteSessionPermissions {
+  if (!patch) return { ...base };
+  return {
+    controlInput:
+      typeof patch.controlInput === 'boolean'
+        ? patch.controlInput
+        : base.controlInput,
+    clipboard:
+      typeof patch.clipboard === 'boolean' ? patch.clipboard : base.clipboard,
+    fileTransfer:
+      typeof patch.fileTransfer === 'boolean'
+        ? patch.fileTransfer
+        : base.fileTransfer,
+    audio: typeof patch.audio === 'boolean' ? patch.audio : base.audio,
+    systemActions:
+      typeof patch.systemActions === 'boolean'
+        ? patch.systemActions
+        : base.systemActions,
+    privacyScreen:
+      typeof patch.privacyScreen === 'boolean'
+        ? patch.privacyScreen
+        : base.privacyScreen,
+    blockHostInput:
+      typeof patch.blockHostInput === 'boolean'
+        ? patch.blockHostInput
+        : base.blockHostInput,
+  };
+}
+
 export class RemoteManager {
   private readonly storagePath: string;
   private readonly defaultRelayUrl: string;
   private readonly deprecatedRelayUrls: readonly string[];
   private config: PersistedRemoteConfig;
   private readonly pendingChallenges = new Map<string, PendingChallenge>();
-  private readonly authenticatedSessions = new Set<string>();
+  private readonly authenticatedSessions = new Map<
+    string,
+    RemoteActiveSessionInfo
+  >();
   private failedTimestamps: number[] = [];
   private localRelayUrl: string | null = null;
   private readonly listeners = new Set<(state: RemoteStateSnapshot) => void>();
@@ -106,10 +151,13 @@ export class RemoteManager {
       ),
       relayUrl: this.defaultRelayUrl,
       hostEnabled: false,
+      accessMode: 'unattended',
+      defaultPermissions: { ...DEFAULT_REMOTE_PERMISSIONS },
       independentCursor: true,
       passwordSalt: null,
       passwordKeyHex: null,
       savedPeers: [],
+      recentSessions: [],
     };
     this.load();
   }
@@ -164,7 +212,10 @@ export class RemoteManager {
       }
       const rec = parsed as Partial<PersistedRemoteConfig>;
       let migrated = false;
-      if (typeof rec.deviceId === 'string' && /^[a-z0-9]{6,20}$/i.test(rec.deviceId)) {
+      if (
+        typeof rec.deviceId === 'string' &&
+        /^[a-z0-9]{6,20}$/i.test(rec.deviceId)
+      ) {
         this.config.deviceId = rec.deviceId.toLowerCase();
       }
       if (typeof rec.deviceName === 'string' && rec.deviceName.trim()) {
@@ -181,6 +232,19 @@ export class RemoteManager {
       }
       if (typeof rec.hostEnabled === 'boolean') {
         this.config.hostEnabled = rec.hostEnabled;
+      }
+      if (
+        rec.accessMode === 'unattended' ||
+        rec.accessMode === 'both' ||
+        rec.accessMode === 'interactive'
+      ) {
+        this.config.accessMode = rec.accessMode;
+      }
+      if (rec.defaultPermissions && typeof rec.defaultPermissions === 'object') {
+        this.config.defaultPermissions = mergePermissions(
+          DEFAULT_REMOTE_PERMISSIONS,
+          rec.defaultPermissions,
+        );
       }
       if (typeof rec.independentCursor === 'boolean') {
         this.config.independentCursor = rec.independentCursor;
@@ -217,9 +281,49 @@ export class RemoteManager {
               deviceId: p.deviceId.replace(/[^a-z0-9]/gi, '').toLowerCase(),
               label: p.label.slice(0, 48),
               ...(peerRelay ? { relayUrl: peerRelay } : {}),
-              createdAt: typeof p.createdAt === 'number' ? p.createdAt : Date.now(),
+              ...(typeof p.favorite === 'boolean'
+                ? { favorite: p.favorite }
+                : {}),
+              ...(typeof p.group === 'string' && p.group.trim()
+                ? { group: p.group.trim().slice(0, 32) }
+                : {}),
+              ...(typeof p.notes === 'string' && p.notes.trim()
+                ? { notes: p.notes.trim().slice(0, 200) }
+                : {}),
+              ...(typeof p.lastConnectedAt === 'number'
+                ? { lastConnectedAt: p.lastConnectedAt }
+                : {}),
+              createdAt:
+                typeof p.createdAt === 'number' ? p.createdAt : Date.now(),
             };
           });
+      }
+      if (Array.isArray(rec.recentSessions)) {
+        this.config.recentSessions = rec.recentSessions
+          .filter(
+            (s): s is RemoteRecentSession =>
+              Boolean(s) &&
+              typeof s === 'object' &&
+              typeof s.id === 'string' &&
+              typeof s.deviceId === 'string' &&
+              typeof s.label === 'string' &&
+              (s.direction === 'outgoing' || s.direction === 'incoming'),
+          )
+          .slice(0, MAX_RECENT_SESSIONS)
+          .map((s) => ({
+            id: s.id,
+            deviceId: s.deviceId.replace(/[^a-z0-9]/gi, '').toLowerCase(),
+            label: s.label.slice(0, 48),
+            ...(typeof s.relayUrl === 'string' && s.relayUrl
+              ? { relayUrl: normalizeRelayHttpUrl(s.relayUrl) || undefined }
+              : {}),
+            direction: s.direction,
+            startedAt: typeof s.startedAt === 'number' ? s.startedAt : Date.now(),
+            durationSec:
+              typeof s.durationSec === 'number' && s.durationSec >= 0
+                ? Math.round(s.durationSec)
+                : 0,
+          }));
       }
       if (migrated) {
         this.save();
@@ -258,12 +362,21 @@ export class RemoteManager {
       relayUrl: this.config.relayUrl,
       localRelayUrl: this.localRelayUrl,
       hostEnabled: this.config.hostEnabled,
+      accessMode: this.config.accessMode,
+      defaultPermissions: { ...this.config.defaultPermissions },
       independentCursor: this.config.independentCursor,
       hasPassword: Boolean(
         this.config.passwordSalt && this.config.passwordKeyHex,
       ),
       activeSessionsCount: this.authenticatedSessions.size,
+      activeSessions: Array.from(this.authenticatedSessions.values()).map(
+        (s) => ({
+          ...s,
+          permissions: { ...s.permissions },
+        }),
+      ),
       savedPeers: this.config.savedPeers.map((p) => ({ ...p })),
+      recentSessions: this.config.recentSessions.map((r) => ({ ...r })),
     };
   }
 
@@ -273,6 +386,19 @@ export class RemoteManager {
     }
     if (typeof patch.relayUrl === 'string') {
       this.config.relayUrl = normalizeRelayHttpUrl(patch.relayUrl);
+    }
+    if (
+      patch.accessMode === 'unattended' ||
+      patch.accessMode === 'both' ||
+      patch.accessMode === 'interactive'
+    ) {
+      this.config.accessMode = patch.accessMode;
+    }
+    if (patch.defaultPermissions) {
+      this.config.defaultPermissions = mergePermissions(
+        this.config.defaultPermissions,
+        patch.defaultPermissions,
+      );
     }
     if (typeof patch.password === 'string' && patch.password.length > 0) {
       if (patch.password.length < 6) {
@@ -285,12 +411,15 @@ export class RemoteManager {
       this.failedTimestamps = [];
     }
     if (typeof patch.hostEnabled === 'boolean') {
-      if (
-        patch.hostEnabled &&
-        (!this.config.passwordSalt || !this.config.passwordKeyHex)
-      ) {
+      const hasPassword = Boolean(
+        this.config.passwordSalt && this.config.passwordKeyHex,
+      );
+      const allowsInteractive =
+        this.config.accessMode === 'interactive' ||
+        this.config.accessMode === 'both';
+      if (patch.hostEnabled && !hasPassword && !allowsInteractive) {
         throw new Error(
-          'Defina uma senha pessoal antes de ativar o Acesso Remoto',
+          'Defina uma senha pessoal (ou ative a aprovação na tela) antes de ativar o Acesso Remoto',
         );
       }
       this.config.hostEnabled = patch.hostEnabled;
@@ -317,20 +446,40 @@ export class RemoteManager {
     deviceId: string;
     label: string;
     relayUrl?: string;
+    favorite?: boolean;
+    group?: string;
+    notes?: string;
   }): RemoteStateSnapshot {
     const cleanId = input.deviceId.replace(/[^a-z0-9]/gi, '').toLowerCase();
     const existingIdx = this.config.savedPeers.findIndex(
       (p) => p.deviceId === cleanId,
     );
+    const prev = existingIdx >= 0 ? this.config.savedPeers[existingIdx] : null;
     const peer: RemoteSavedPeer = {
-      id:
-        existingIdx >= 0
-          ? this.config.savedPeers[existingIdx].id
-          : `peer-${crypto.randomBytes(4).toString('hex')}`,
+      id: prev ? prev.id : `peer-${crypto.randomBytes(4).toString('hex')}`,
       deviceId: cleanId,
       label: input.label.trim().slice(0, 48) || formatDeviceId(cleanId),
-      ...(input.relayUrl ? { relayUrl: normalizeRelayHttpUrl(input.relayUrl) } : {}),
-      createdAt: Date.now(),
+      ...(input.relayUrl
+        ? { relayUrl: normalizeRelayHttpUrl(input.relayUrl) }
+        : prev?.relayUrl
+          ? { relayUrl: prev.relayUrl }
+          : {}),
+      favorite:
+        typeof input.favorite === 'boolean'
+          ? input.favorite
+          : Boolean(prev?.favorite),
+      ...(typeof input.group === 'string' && input.group.trim()
+        ? { group: input.group.trim().slice(0, 32) }
+        : prev?.group
+          ? { group: prev.group }
+          : {}),
+      ...(typeof input.notes === 'string' && input.notes.trim()
+        ? { notes: input.notes.trim().slice(0, 200) }
+        : prev?.notes
+          ? { notes: prev.notes }
+          : {}),
+      lastConnectedAt: Date.now(),
+      createdAt: prev?.createdAt ?? Date.now(),
     };
 
     if (existingIdx >= 0) {
@@ -346,10 +495,55 @@ export class RemoteManager {
     return this.getPublicState();
   }
 
+  toggleFavoritePeer(peerId: string): RemoteStateSnapshot {
+    const target = this.config.savedPeers.find((p) => p.id === peerId);
+    if (target) {
+      target.favorite = !target.favorite;
+      this.save();
+      this.emit();
+    }
+    return this.getPublicState();
+  }
+
   removePeer(peerId: string): RemoteStateSnapshot {
     this.config.savedPeers = this.config.savedPeers.filter(
       (p) => p.id !== peerId,
     );
+    this.save();
+    this.emit();
+    return this.getPublicState();
+  }
+
+  recordRecentSession(input: {
+    deviceId: string;
+    label: string;
+    relayUrl?: string;
+    direction: 'outgoing' | 'incoming';
+    durationSec: number;
+  }): RemoteStateSnapshot {
+    const cleanId = input.deviceId.replace(/[^a-z0-9]/gi, '').toLowerCase();
+    const entry: RemoteRecentSession = {
+      id: `rec-${crypto.randomBytes(4).toString('hex')}`,
+      deviceId: cleanId || 'desconhecido',
+      label: input.label.trim().slice(0, 48) || formatDeviceId(cleanId),
+      ...(input.relayUrl
+        ? { relayUrl: normalizeRelayHttpUrl(input.relayUrl) || undefined }
+        : {}),
+      direction: input.direction,
+      startedAt: Date.now(),
+      durationSec: Math.max(0, Math.round(input.durationSec)),
+    };
+    this.config.recentSessions.unshift(entry);
+    if (this.config.recentSessions.length > MAX_RECENT_SESSIONS) {
+      this.config.recentSessions.length = MAX_RECENT_SESSIONS;
+    }
+
+    // Update lastConnectedAt on matching saved peer if present
+    const saved = this.config.savedPeers.find((p) => p.deviceId === cleanId);
+    if (saved) {
+      saved.lastConnectedAt = Date.now();
+    }
+
     this.save();
     this.emit();
     return this.getPublicState();
@@ -361,14 +555,27 @@ export class RemoteManager {
     );
   }
 
-  createChallenge(sessionId: string): RemoteChallengePayload {
+  createChallenge(
+    sessionId: string,
+    controllerLabel = 'Cliente Remoto',
+  ): RemoteChallengePayload {
     const now = Date.now();
     this.pruneRateLimit(now);
 
     if (!this.config.hostEnabled) {
       throw new Error('Acesso remoto está desativado neste PC.');
     }
-    if (!this.config.passwordSalt || !this.config.passwordKeyHex) {
+
+    const hasPassword = Boolean(
+      this.config.passwordSalt && this.config.passwordKeyHex,
+    );
+    const allowPassword =
+      hasPassword && this.config.accessMode !== 'interactive';
+    const allowInteractive =
+      this.config.accessMode === 'both' ||
+      this.config.accessMode === 'interactive';
+
+    if (!allowPassword && !allowInteractive) {
       throw new Error('Senha pessoal não configurada neste PC.');
     }
     if (this.failedTimestamps.length >= MAX_FAILED_ATTEMPTS) {
@@ -386,26 +593,45 @@ export class RemoteManager {
     this.pendingChallenges.set(sessionId, {
       nonce,
       expiresAt: now + CHALLENGE_TTL_MS,
+      controllerLabel: controllerLabel.trim().slice(0, 48) || 'Cliente Remoto',
     });
 
     return {
       sessionId,
-      salt: this.config.passwordSalt,
+      salt: allowPassword ? (this.config.passwordSalt ?? '') : '',
       iterations: PBKDF2_ITERATIONS,
       nonce,
       hostName: this.config.deviceName,
+      accessMode: this.config.accessMode,
+      allowInteractive,
+      allowPassword,
     };
   }
 
   verifyChallenge(
     sessionId: string,
     proofHex: string,
-  ): { ok: boolean; error?: string } {
+    controllerLabel?: string,
+  ): {
+    ok: boolean;
+    error?: string;
+    permissions?: RemoteSessionPermissions;
+  } {
     const now = Date.now();
     this.pruneRateLimit(now);
 
-    if (!this.config.hostEnabled || !this.config.passwordKeyHex) {
+    if (!this.config.hostEnabled) {
       return { ok: false, error: 'Acesso remoto indisponível neste PC.' };
+    }
+    if (
+      this.config.accessMode === 'interactive' ||
+      !this.config.passwordKeyHex
+    ) {
+      return {
+        ok: false,
+        error:
+          'Este PC exige aprovação manual na tela (use "Pedir aprovação").',
+      };
     }
     if (this.failedTimestamps.length >= MAX_FAILED_ATTEMPTS) {
       return {
@@ -440,9 +666,153 @@ export class RemoteManager {
     }
 
     this.failedTimestamps = [];
-    this.authenticatedSessions.add(sessionId);
+    const permissions = { ...this.config.defaultPermissions };
+    this.authenticatedSessions.set(sessionId, {
+      sessionId,
+      controllerLabel:
+        (controllerLabel || pending.controllerLabel || 'Cliente Remoto').slice(
+          0,
+          48,
+        ),
+      authKind: 'password',
+      connectedAt: now,
+      permissions,
+      privacyActive: false,
+      hostInputBlocked: false,
+      lockOnDisconnect: false,
+    });
     this.emit();
-    return { ok: true };
+    return { ok: true, permissions };
+  }
+
+  approveInteractiveSession(input: {
+    sessionId: string;
+    controllerLabel: string;
+    permissions?: Partial<RemoteSessionPermissions>;
+  }): {
+    ok: boolean;
+    error?: string;
+    permissions?: RemoteSessionPermissions;
+  } {
+    if (!this.config.hostEnabled) {
+      return { ok: false, error: 'Acesso remoto está desativado neste PC.' };
+    }
+    if (this.config.accessMode === 'unattended') {
+      return {
+        ok: false,
+        error: 'Aprovação interativa está desativada neste PC.',
+      };
+    }
+    this.pendingChallenges.delete(input.sessionId);
+    const permissions = mergePermissions(
+      this.config.defaultPermissions,
+      input.permissions,
+    );
+    this.authenticatedSessions.set(input.sessionId, {
+      sessionId: input.sessionId,
+      controllerLabel:
+        input.controllerLabel.trim().slice(0, 48) || 'Cliente Remoto',
+      authKind: 'interactive',
+      connectedAt: Date.now(),
+      permissions,
+      privacyActive: false,
+      hostInputBlocked: false,
+      lockOnDisconnect: false,
+    });
+    this.emit();
+    return { ok: true, permissions };
+  }
+
+  updateSessionPermissions(
+    sessionId: string,
+    patch: Partial<RemoteSessionPermissions>,
+  ): RemoteSessionPermissions | null {
+    const sess = this.authenticatedSessions.get(sessionId);
+    if (!sess) return null;
+    sess.permissions = mergePermissions(sess.permissions, patch);
+    if (!sess.permissions.privacyScreen) {
+      sess.privacyActive = false;
+    }
+    if (!sess.permissions.blockHostInput) {
+      sess.hostInputBlocked = false;
+    }
+    this.emit();
+    return { ...sess.permissions };
+  }
+
+  setSessionFlags(
+    sessionId: string,
+    flags: {
+      privacyActive?: boolean;
+      hostInputBlocked?: boolean;
+      lockOnDisconnect?: boolean;
+    },
+  ): RemoteActiveSessionInfo | null {
+    const sess = this.authenticatedSessions.get(sessionId);
+    if (!sess) return null;
+    if (typeof flags.privacyActive === 'boolean') {
+      sess.privacyActive = flags.privacyActive;
+    }
+    if (typeof flags.hostInputBlocked === 'boolean') {
+      sess.hostInputBlocked = flags.hostInputBlocked;
+    }
+    if (typeof flags.lockOnDisconnect === 'boolean') {
+      sess.lockOnDisconnect = flags.lockOnDisconnect;
+    }
+    this.emit();
+    return { ...sess, permissions: { ...sess.permissions } };
+  }
+
+  getSession(sessionId: string): RemoteActiveSessionInfo | null {
+    const sess = this.authenticatedSessions.get(sessionId);
+    if (!sess) return null;
+    return { ...sess, permissions: { ...sess.permissions } };
+  }
+
+  hasSessionPermission(
+    sessionId: string,
+    perm: keyof RemoteSessionPermissions,
+  ): boolean {
+    if (!this.config.hostEnabled) return false;
+    const sess = this.authenticatedSessions.get(sessionId);
+    if (!sess) return false;
+    return Boolean(sess.permissions[perm]);
+  }
+
+  hasAnyPrivacyActive(): boolean {
+    for (const s of this.authenticatedSessions.values()) {
+      if (s.privacyActive) return true;
+    }
+    return false;
+  }
+
+  hasAnyHostInputBlocked(): boolean {
+    for (const s of this.authenticatedSessions.values()) {
+      if (s.hostInputBlocked) return true;
+    }
+    return false;
+  }
+
+  clearAllPrivacyFlags(): void {
+    let changed = false;
+    for (const s of this.authenticatedSessions.values()) {
+      if (s.privacyActive) {
+        s.privacyActive = false;
+        changed = true;
+      }
+    }
+    if (changed) this.emit();
+  }
+
+  clearAllHostInputBlockedFlags(): void {
+    let changed = false;
+    for (const s of this.authenticatedSessions.values()) {
+      if (s.hostInputBlocked) {
+        s.hostInputBlocked = false;
+        changed = true;
+      }
+    }
+    if (changed) this.emit();
   }
 
   isIndependentCursorEnabled(): boolean {
@@ -459,20 +829,34 @@ export class RemoteManager {
     return this.config.hostEnabled && this.authenticatedSessions.size > 0;
   }
 
-  endSession(sessionId: string): void {
+  endSession(sessionId: string): RemoteActiveSessionInfo | null {
+    const existing = this.authenticatedSessions.get(sessionId) ?? null;
     const removed = this.authenticatedSessions.delete(sessionId);
     this.pendingChallenges.delete(sessionId);
-    if (removed) {
+    if (removed && existing) {
+      const durationSec = Math.max(
+        0,
+        Math.round((Date.now() - existing.connectedAt) / 1000),
+      );
+      this.recordRecentSession({
+        deviceId: existing.sessionId,
+        label: existing.controllerLabel,
+        direction: 'incoming',
+        durationSec,
+      });
+    } else if (removed) {
       this.emit();
     }
+    return existing;
   }
 
-  endAllSessions(): void {
-    const had = this.authenticatedSessions.size > 0;
+  endAllSessions(): RemoteActiveSessionInfo[] {
+    const ended = Array.from(this.authenticatedSessions.values());
     this.authenticatedSessions.clear();
     this.pendingChallenges.clear();
-    if (had) {
+    if (ended.length > 0) {
       this.emit();
     }
+    return ended;
   }
 }

@@ -1,4 +1,8 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import type { RemoteDisplayInfo, RemoteInputEvent } from '../shared/types';
 
 export interface VirtualKeyMapping {
@@ -83,15 +87,17 @@ export function codeToVirtualKey(code: string): VirtualKeyMapping | null {
 }
 
 /**
- * Inline PowerShell + C# Win32 SendInput bridge script.
+ * Inline PowerShell + C# Win32 SendInput + LockWorkStation + Low-Level Input Block bridge.
  * Runs as a single persistent background process per active remote session,
- * executing mouse, wheel, virtual-key, and Unicode text inputs in <1ms with Per-Monitor DPI awareness.
+ * executing mouse, wheel, virtual-key, Unicode text, workstation lock, and optional
+ * physical-only host input blocking (passing injected remote events cleanly) in <1ms.
  */
 const WIN32_HELPER_PS_SCRIPT = `
 $ErrorActionPreference = 'SilentlyContinue'
 Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
+using System.Threading;
 
 public static class NavEasyWin32Input {
     private const int INPUT_MOUSE = 0;
@@ -120,11 +126,46 @@ public static class NavEasyWin32Input {
 
     private const uint WM_MOUSEWHEEL = 0x020A;
     private const uint WM_MOUSEHWHEEL = 0x020E;
+    private const uint WM_QUIT = 0x0012;
+
+    private const int WH_KEYBOARD_LL = 13;
+    private const int WH_MOUSE_LL = 14;
+    private const uint LLKHF_INJECTED = 0x00000010;
+    private const uint LLMHF_INJECTED = 0x00000001;
+    private const uint LLMHF_LOWER_IL_INJECTED = 0x00000002;
 
     [StructLayout(LayoutKind.Sequential)]
     struct POINT {
         public int X;
         public int Y;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct MSG {
+        public IntPtr hwnd;
+        public uint message;
+        public IntPtr wParam;
+        public IntPtr lParam;
+        public uint time;
+        public POINT pt;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct KBDLLHOOKSTRUCT {
+        public uint vkCode;
+        public uint scanCode;
+        public uint flags;
+        public uint time;
+        public IntPtr dwExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct MSLLHOOKSTRUCT {
+        public POINT pt;
+        public uint mouseData;
+        public uint flags;
+        public uint time;
+        public IntPtr dwExtraInfo;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -166,6 +207,8 @@ public static class NavEasyWin32Input {
         public ushort wParamH;
     }
 
+    private delegate IntPtr HookProc(int nCode, IntPtr wParam, IntPtr lParam);
+
     [DllImport("user32.dll", SetLastError = true)]
     private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
 
@@ -187,14 +230,128 @@ public static class NavEasyWin32Input {
     [DllImport("user32.dll")]
     private static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
 
+    [DllImport("user32.dll")]
+    private static extern bool LockWorkStation();
+
+    [DllImport("user32.dll")]
+    private static extern short GetAsyncKeyState(int vKey);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr SetWindowsHookEx(int idHook, HookProc lpfn, IntPtr hMod, uint dwThreadId);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool UnhookWindowsHookEx(IntPtr hhk);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    private static extern int GetMessage(out MSG lpMsg, IntPtr hWnd, uint wMsgFilterMin, uint wMsgFilterMax);
+
+    [DllImport("user32.dll")]
+    private static extern bool PostThreadMessage(uint idThread, uint Msg, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Auto)]
+    private static extern IntPtr GetModuleHandle(string lpModuleName);
+
     private static bool hasSavedHostCursor = false;
     private static int savedHostX = 0;
     private static int savedHostY = 0;
     private static long savedDownTick = 0;
     private static int activeButtonsMask = 0;
 
+    private static readonly object hookLock = new object();
+    private static volatile bool blockLocalInput = false;
+    private static Thread hookThread = null;
+    private static uint hookThreadId = 0;
+    private static IntPtr kbHookHandle = IntPtr.Zero;
+    private static IntPtr msHookHandle = IntPtr.Zero;
+    private static HookProc kbDelegate = null;
+    private static HookProc msDelegate = null;
+
     public static void InitDpi() {
         try { SetProcessDpiAwarenessContext((IntPtr)(-4)); } catch {}
+    }
+
+    private static IntPtr KbHookCallback(int nCode, IntPtr wParam, IntPtr lParam) {
+        if (nCode >= 0 && blockLocalInput) {
+            KBDLLHOOKSTRUCT info = (KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(KBDLLHOOKSTRUCT));
+            if ((info.flags & LLKHF_INJECTED) == 0) {
+                bool isPause = info.vkCode == 0x13;
+                bool isEmergencyU = info.vkCode == 0x55 &&
+                    ((GetAsyncKeyState(0x11) & 0x8000) != 0) &&
+                    ((GetAsyncKeyState(0x12) & 0x8000) != 0) &&
+                    ((GetAsyncKeyState(0x10) & 0x8000) != 0);
+                if (isPause || isEmergencyU) {
+                    blockLocalInput = false;
+                    try {
+                        Console.Out.WriteLine("UNBLOCKED");
+                        Console.Out.Flush();
+                    } catch {}
+                    uint tid = hookThreadId;
+                    if (tid != 0) PostThreadMessage(tid, WM_QUIT, IntPtr.Zero, IntPtr.Zero);
+                    return CallNextHookEx(kbHookHandle, nCode, wParam, lParam);
+                }
+                return (IntPtr)1;
+            }
+        }
+        return CallNextHookEx(kbHookHandle, nCode, wParam, lParam);
+    }
+
+    private static IntPtr MsHookCallback(int nCode, IntPtr wParam, IntPtr lParam) {
+        if (nCode >= 0 && blockLocalInput) {
+            MSLLHOOKSTRUCT info = (MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(MSLLHOOKSTRUCT));
+            if ((info.flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED)) == 0) {
+                return (IntPtr)1;
+            }
+        }
+        return CallNextHookEx(msHookHandle, nCode, wParam, lParam);
+    }
+
+    public static void SetBlockLocalInput(bool enabled) {
+        lock (hookLock) {
+            if (enabled) {
+                blockLocalInput = true;
+                if (hookThread != null && hookThread.IsAlive) return;
+                kbDelegate = new HookProc(KbHookCallback);
+                msDelegate = new HookProc(MsHookCallback);
+                hookThread = new Thread(() => {
+                    hookThreadId = GetCurrentThreadId();
+                    IntPtr hMod = GetModuleHandle(null);
+                    kbHookHandle = SetWindowsHookEx(WH_KEYBOARD_LL, kbDelegate, hMod, 0);
+                    msHookHandle = SetWindowsHookEx(WH_MOUSE_LL, msDelegate, hMod, 0);
+                    MSG msg;
+                    while (GetMessage(out msg, IntPtr.Zero, 0, 0) > 0) {
+                    }
+                    if (kbHookHandle != IntPtr.Zero) { UnhookWindowsHookEx(kbHookHandle); kbHookHandle = IntPtr.Zero; }
+                    if (msHookHandle != IntPtr.Zero) { UnhookWindowsHookEx(msHookHandle); msHookHandle = IntPtr.Zero; }
+                    hookThreadId = 0;
+                });
+                hookThread.IsBackground = true;
+                hookThread.Start();
+            } else {
+                blockLocalInput = false;
+                uint tid = hookThreadId;
+                if (tid != 0) {
+                    PostThreadMessage(tid, WM_QUIT, IntPtr.Zero, IntPtr.Zero);
+                }
+            }
+        }
+    }
+
+    public static void DoLockWorkStation() {
+        try { LockWorkStation(); } catch {}
+    }
+
+    public static void ReleaseModifiers() {
+        ushort[] mods = new ushort[] { 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C };
+        foreach (ushort vk in mods) {
+            bool ext = (vk == 0xA1 || vk == 0xA3 || vk == 0xA5 || vk == 0x5B || vk == 0x5C);
+            KeyVk(vk, false, ext);
+        }
     }
 
     public static void IndependentDown(int physX, int physY, int button) {
@@ -339,6 +496,9 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         "W" { [NavEasyWin32Input]::Wheel([int]$parts[1], [int]$parts[2]) }
         "KD" { [NavEasyWin32Input]::KeyVk([uint16]$parts[1], $true, ($parts[2] -eq "1")) }
         "KU" { [NavEasyWin32Input]::KeyVk([uint16]$parts[1], $false, ($parts[2] -eq "1")) }
+        "LOCK" { [NavEasyWin32Input]::DoLockWorkStation() }
+        "REL" { [NavEasyWin32Input]::ReleaseModifiers() }
+        "BLK" { [NavEasyWin32Input]::SetBlockLocalInput($parts[1] -eq "1") }
         "T" {
             $bytes = [System.Convert]::FromBase64String($parts[1])
             $txt = [System.Text.Encoding]::UTF8.GetString($bytes)
@@ -346,6 +506,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         }
     }
 }
+[NavEasyWin32Input]::SetBlockLocalInput($false)
 `;
 
 export interface Win32InjectOptions {
@@ -393,7 +554,7 @@ export function planDesktopPointerCommands(
     state.lastPhysX = px;
     state.lastPhysY = py;
     if (independentCursor) {
-      // Hovering moves ONLY the floating Cobalt pointer; dragging still moves Win32 cursor smoothly
+      // Hovering moves ONLY the floating pointer; dragging still moves Win32 cursor smoothly
       const commands = state.heldButtons.size > 0 ? [`M|${px}|${py}`] : [];
       return { commands, ghostMove: { x: px, y: py } };
     }
@@ -460,17 +621,45 @@ export class Win32InputController {
   private proc: ChildProcessWithoutNullStreams | null = null;
   private ready = false;
   private pendingLines: string[] = [];
+  private localInputBlocked = false;
+  private emergencyUnblockListeners = new Set<() => void>();
   private pointerState: DesktopPointerState = {
     lastPhysX: 0,
     lastPhysY: 0,
     heldButtons: new Set<number>(),
   };
 
+  onEmergencyUnblock(listener: () => void): () => void {
+    this.emergencyUnblockListeners.add(listener);
+    return () => {
+      this.emergencyUnblockListeners.delete(listener);
+    };
+  }
+
   ensureStarted(): boolean {
     if (process.platform !== 'win32') return false;
     if (this.proc && !this.proc.killed) return true;
 
-    const encoded = Buffer.from(WIN32_HELPER_PS_SCRIPT, 'utf16le').toString('base64');
+    const scriptHash = crypto
+      .createHash('sha256')
+      .update(WIN32_HELPER_PS_SCRIPT, 'utf8')
+      .digest('hex')
+      .slice(0, 12);
+    const scriptPath = path.join(
+      os.tmpdir(),
+      `naveasy-win32-input-${scriptHash}.ps1`,
+    );
+    try {
+      if (!fs.existsSync(scriptPath)) {
+        fs.writeFileSync(scriptPath, WIN32_HELPER_PS_SCRIPT, {
+          encoding: 'utf8',
+          mode: 0o600,
+        });
+      }
+    } catch {
+      return false;
+    }
+
     const child = spawn(
       'powershell.exe',
       [
@@ -480,8 +669,8 @@ export class Win32InputController {
         'Bypass',
         '-WindowStyle',
         'Hidden',
-        '-EncodedCommand',
-        encoded,
+        '-File',
+        scriptPath,
       ],
       {
         stdio: ['pipe', 'pipe', 'pipe'],
@@ -493,11 +682,20 @@ export class Win32InputController {
     this.ready = false;
 
     child.stdout.on('data', (chunk: Buffer) => {
-      if (!this.ready && chunk.toString('utf8').includes('READY')) {
+      const text = chunk.toString('utf8');
+      if (!this.ready && text.includes('READY')) {
         this.ready = true;
         const queued = this.pendingLines.splice(0, 64);
         for (const line of queued) {
           this.writeRaw(line);
+        }
+      }
+      if (text.includes('UNBLOCKED')) {
+        this.localInputBlocked = false;
+        for (const fn of this.emergencyUnblockListeners) {
+          try {
+            fn();
+          } catch {}
         }
       }
     });
@@ -506,6 +704,7 @@ export class Win32InputController {
       if (this.proc === child) {
         this.proc = null;
         this.ready = false;
+        this.localInputBlocked = false;
         this.pendingLines = [];
       }
     });
@@ -514,6 +713,7 @@ export class Win32InputController {
       if (this.proc === child) {
         this.proc = null;
         this.ready = false;
+        this.localInputBlocked = false;
         this.pendingLines = [];
       }
     });
@@ -533,6 +733,39 @@ export class Win32InputController {
       this.proc.stdin.write(`${line}\n`);
     } catch {
       // Ignore broken pipe
+    }
+  }
+
+  setLocalInputBlocked(blocked: boolean): boolean {
+    if (!this.ensureStarted()) return false;
+    this.localInputBlocked = blocked;
+    this.writeRaw(blocked ? 'BLK|1' : 'BLK|0');
+    return true;
+  }
+
+  isLocalInputBlocked(): boolean {
+    return this.localInputBlocked;
+  }
+
+  lockWorkstation(): boolean {
+    if (!this.ensureStarted()) return false;
+    this.writeRaw('LOCK');
+    return true;
+  }
+
+  releaseModifiers(): void {
+    if (this.proc && !this.proc.killed) {
+      this.writeRaw('REL');
+    }
+  }
+
+  private sendChord(keys: Array<[number, 0 | 1]>): void {
+    for (const [vk, ext] of keys) {
+      this.writeRaw(`KD|${vk}|${ext}`);
+    }
+    for (let i = keys.length - 1; i >= 0; i -= 1) {
+      const [vk, ext] = keys[i];
+      this.writeRaw(`KU|${vk}|${ext}`);
     }
   }
 
@@ -570,12 +803,10 @@ export class Win32InputController {
     }
 
     switch (event.t) {
-
       case 'kd':
       case 'ku': {
         const mapped = codeToVirtualKey(event.code);
         if (!mapped) {
-          // Fallback for dead keys / accented single printable characters on keydown
           if (
             event.t === 'kd' &&
             typeof event.key === 'string' &&
@@ -603,34 +834,86 @@ export class Win32InputController {
       case 'combo': {
         switch (event.combo) {
           case 'win':
-            this.writeRaw('KD|91|1');
-            this.writeRaw('KU|91|1');
+            this.sendChord([[91, 1]]);
             return true;
           case 'ctrl+c':
-            this.writeRaw('KD|162|0');
-            this.writeRaw('KD|67|0');
-            this.writeRaw('KU|67|0');
-            this.writeRaw('KU|162|0');
+            this.sendChord([
+              [162, 0],
+              [67, 0],
+            ]);
             return true;
           case 'ctrl+v':
-            this.writeRaw('KD|162|0');
-            this.writeRaw('KD|86|0');
-            this.writeRaw('KU|86|0');
-            this.writeRaw('KU|162|0');
+            this.sendChord([
+              [162, 0],
+              [86, 0],
+            ]);
+            return true;
+          case 'ctrl+x':
+            this.sendChord([
+              [162, 0],
+              [88, 0],
+            ]);
+            return true;
+          case 'ctrl+a':
+            this.sendChord([
+              [162, 0],
+              [65, 0],
+            ]);
+            return true;
+          case 'ctrl+z':
+            this.sendChord([
+              [162, 0],
+              [90, 0],
+            ]);
             return true;
           case 'alt+tab':
-            this.writeRaw('KD|164|0');
-            this.writeRaw('KD|9|0');
-            this.writeRaw('KU|9|0');
-            this.writeRaw('KU|164|0');
+            this.sendChord([
+              [164, 0],
+              [9, 0],
+            ]);
+            return true;
+          case 'alt+f4':
+            this.sendChord([
+              [164, 0],
+              [115, 0],
+            ]);
+            return true;
+          case 'ctrl+shift+esc':
+            this.sendChord([
+              [162, 0],
+              [160, 0],
+              [27, 0],
+            ]);
+            return true;
+          case 'win+d':
+            this.sendChord([
+              [91, 1],
+              [68, 0],
+            ]);
+            return true;
+          case 'win+r':
+            this.sendChord([
+              [91, 1],
+              [82, 0],
+            ]);
+            return true;
+          case 'win+e':
+            this.sendChord([
+              [91, 1],
+              [69, 0],
+            ]);
+            return true;
+          case 'win+l':
+            this.writeRaw('LOCK');
+            return true;
+          case 'printscreen':
+            this.sendChord([[44, 1]]);
             return true;
           case 'esc':
-            this.writeRaw('KD|27|0');
-            this.writeRaw('KU|27|0');
+            this.sendChord([[27, 0]]);
             return true;
           case 'del':
-            this.writeRaw('KD|46|1');
-            this.writeRaw('KU|46|1');
+            this.sendChord([[46, 1]]);
             return true;
           default:
             return false;
@@ -645,6 +928,12 @@ export class Win32InputController {
   dispose(): void {
     if (this.proc) {
       try {
+        if (this.localInputBlocked) {
+          this.writeRaw('BLK|0');
+        }
+        this.writeRaw('REL');
+      } catch {}
+      try {
         this.proc.stdin.end();
       } catch {}
       try {
@@ -653,6 +942,7 @@ export class Win32InputController {
       this.proc = null;
     }
     this.ready = false;
+    this.localInputBlocked = false;
     this.pendingLines = [];
     this.pointerState.heldButtons.clear();
   }

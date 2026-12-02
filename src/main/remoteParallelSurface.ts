@@ -709,6 +709,18 @@ export class RemoteParallelSurfaceManager {
             wc.paste();
             return true;
           }
+          if (event.combo === 'ctrl+x') {
+            wc.cut();
+            return true;
+          }
+          if (event.combo === 'ctrl+a') {
+            wc.selectAll();
+            return true;
+          }
+          if (event.combo === 'ctrl+z') {
+            wc.undo();
+            return true;
+          }
           if (event.combo === 'esc') {
             await wc.debugger.sendCommand('Input.dispatchKeyEvent', {
               type: 'rawKeyDown',

@@ -206,18 +206,34 @@ const api: NavEasyApi = {
   uninstallWebApp: (appId) =>
     ipcRenderer.invoke(IPC_CHANNELS.WEBAPPS_UNINSTALL, appId),
 
-  // NavEasy Remote (Full-PC Unattended Access)
+  // NavEasy Remote (Full-PC AnyDesk Parity + Parallel Mode)
   remoteGetState: () => ipcRenderer.invoke(IPC_CHANNELS.REMOTE_GET_STATE),
   remoteUpdateConfig: (patch) =>
     ipcRenderer.invoke(IPC_CHANNELS.REMOTE_UPDATE_CONFIG, patch),
   remoteListDisplays: () =>
     ipcRenderer.invoke(IPC_CHANNELS.REMOTE_LIST_DISPLAYS),
-  remoteCreateChallenge: (sessionId) =>
-    ipcRenderer.invoke(IPC_CHANNELS.REMOTE_CREATE_CHALLENGE, sessionId),
-  remoteVerifyChallenge: (sessionId, proofHex) =>
+  remoteCreateChallenge: (sessionId, controllerLabel) =>
+    ipcRenderer.invoke(IPC_CHANNELS.REMOTE_CREATE_CHALLENGE, {
+      sessionId,
+      controllerLabel,
+    }),
+  remoteVerifyChallenge: (sessionId, proofHex, controllerLabel) =>
     ipcRenderer.invoke(IPC_CHANNELS.REMOTE_VERIFY_CHALLENGE, {
       sessionId,
       proofHex,
+      controllerLabel,
+    }),
+  remoteApproveInteractive: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.REMOTE_APPROVE_INTERACTIVE, input),
+  remoteUpdateSessionPermissions: (sessionId, patch) =>
+    ipcRenderer.invoke(IPC_CHANNELS.REMOTE_UPDATE_SESSION_PERMISSIONS, {
+      sessionId,
+      patch,
+    }),
+  remoteSetSessionFlags: (sessionId, flags) =>
+    ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SET_SESSION_FLAGS, {
+      sessionId,
+      flags,
     }),
   remoteEndSession: (sessionId) =>
     ipcRenderer.invoke(IPC_CHANNELS.REMOTE_END_SESSION, sessionId),
@@ -232,10 +248,67 @@ const api: NavEasyApi = {
       sessionId,
       text,
     }),
+  remoteReadClipboard: (sessionId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.REMOTE_CLIPBOARD_READ, sessionId),
+  remoteLocalClipboardRead: () =>
+    ipcRenderer.invoke(IPC_CHANNELS.REMOTE_LOCAL_CLIPBOARD_READ),
+  remoteLocalClipboardWrite: (text) =>
+    ipcRenderer.invoke(IPC_CHANNELS.REMOTE_LOCAL_CLIPBOARD_WRITE, text),
+  remoteSystemAction: (sessionId, action) =>
+    ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SYSTEM_ACTION, {
+      sessionId,
+      action,
+    }),
+  remoteGetSystemInfo: (sessionId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.REMOTE_GET_SYSTEM_INFO, sessionId),
+  remoteSetPrivacyScreen: (sessionId, enabled) =>
+    ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SET_PRIVACY_SCREEN, {
+      sessionId,
+      enabled,
+    }),
+  remoteSetBlockHostInput: (sessionId, blocked) =>
+    ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SET_BLOCK_HOST_INPUT, {
+      sessionId,
+      blocked,
+    }),
+  remoteWhiteboardOp: (sessionId, sourceId, op) =>
+    ipcRenderer.invoke(IPC_CHANNELS.REMOTE_WHITEBOARD_OP, {
+      sessionId,
+      sourceId,
+      op,
+    }),
+  remoteFsList: (sessionId, dirPath) =>
+    ipcRenderer.invoke(IPC_CHANNELS.REMOTE_FS_LIST, { sessionId, dirPath }),
+  remoteFsMkdir: (sessionId, parentPath, name) =>
+    ipcRenderer.invoke(IPC_CHANNELS.REMOTE_FS_MKDIR, {
+      sessionId,
+      parentPath,
+      name,
+    }),
+  remoteFsReadChunk: (sessionId, filePath, offset, length) =>
+    ipcRenderer.invoke(IPC_CHANNELS.REMOTE_FS_READ_CHUNK, {
+      sessionId,
+      filePath,
+      offset,
+      length,
+    }),
+  remoteFsWriteChunk: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.REMOTE_FS_WRITE_CHUNK, input),
+  remoteFsCancelUpload: (sessionId, transferId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.REMOTE_FS_CANCEL_UPLOAD, {
+      sessionId,
+      transferId,
+    }),
   remoteSavePeer: (input) =>
     ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SAVE_PEER, input),
   remoteRemovePeer: (peerId) =>
     ipcRenderer.invoke(IPC_CHANNELS.REMOTE_REMOVE_PEER, peerId),
+  remoteToggleFavoritePeer: (peerId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.REMOTE_TOGGLE_FAVORITE_PEER, peerId),
+  remoteRecordRecentSession: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.REMOTE_RECORD_RECENT_SESSION, input),
+  remoteNotifyHostAttention: (reason) =>
+    ipcRenderer.invoke(IPC_CHANNELS.REMOTE_NOTIFY_HOST_ATTENTION, reason),
   remoteStartLocalRelay: () =>
     ipcRenderer.invoke(IPC_CHANNELS.REMOTE_START_LOCAL_RELAY),
   remoteStopLocalRelay: () =>
@@ -292,6 +365,10 @@ const api: NavEasyApi = {
     subscribe(IPC_CHANNELS.EVENT_REMOTE_STATE_CHANGED, cb),
   onRemoteParallelFrame: (cb) =>
     subscribe(IPC_CHANNELS.EVENT_REMOTE_PARALLEL_FRAME, cb),
+  onRemoteHostClipboard: (cb) =>
+    subscribe(IPC_CHANNELS.EVENT_REMOTE_HOST_CLIPBOARD, cb),
+  onRemoteSecurityEscape: (cb) =>
+    subscribe(IPC_CHANNELS.EVENT_REMOTE_SECURITY_ESCAPE, cb),
   onUpdateStateChanged: (cb) => subscribe(IPC_CHANNELS.EVENT_UPDATE_STATE, cb),
 };
 

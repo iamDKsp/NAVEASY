@@ -930,10 +930,47 @@ export interface InstallWebAppInput {
 }
 
 // ============================================================================
-// NavEasy Remote (Full-PC Unattended Remote Access via WebRTC + Win32)
+// NavEasy Remote (Full-PC Remote Access — AnyDesk Pro Parity + Parallel Mode)
 // ============================================================================
 
 export type RemoteTargetKind = 'screen' | 'virtual-browser' | 'tab' | 'webapp';
+
+export type RemoteAccessMode = 'unattended' | 'both' | 'interactive';
+
+export type RemoteQualityPreset = 'auto' | 'best' | 'speed';
+
+export type RemoteViewMode = 'fit' | 'original' | 'stretch';
+
+export interface RemoteSessionPermissions {
+  controlInput: boolean;
+  clipboard: boolean;
+  fileTransfer: boolean;
+  audio: boolean;
+  systemActions: boolean;
+  privacyScreen: boolean;
+  blockHostInput: boolean;
+}
+
+export const DEFAULT_REMOTE_PERMISSIONS: RemoteSessionPermissions = {
+  controlInput: true,
+  clipboard: true,
+  fileTransfer: true,
+  audio: true,
+  systemActions: true,
+  privacyScreen: true,
+  blockHostInput: true,
+};
+
+export interface RemoteActiveSessionInfo {
+  sessionId: string;
+  controllerLabel: string;
+  authKind: 'password' | 'interactive';
+  connectedAt: number;
+  permissions: RemoteSessionPermissions;
+  privacyActive: boolean;
+  hostInputBlocked: boolean;
+  lockOnDisconnect: boolean;
+}
 
 export interface RemoteDisplayInfo {
   sourceId: string;
@@ -963,7 +1000,21 @@ export interface RemoteSavedPeer {
   deviceId: string;
   label: string;
   relayUrl?: string;
+  favorite?: boolean;
+  group?: string;
+  notes?: string;
+  lastConnectedAt?: number;
   createdAt: number;
+}
+
+export interface RemoteRecentSession {
+  id: string;
+  deviceId: string;
+  label: string;
+  relayUrl?: string;
+  direction: 'outgoing' | 'incoming';
+  startedAt: number;
+  durationSec: number;
 }
 
 export interface RemoteStateSnapshot {
@@ -973,16 +1024,22 @@ export interface RemoteStateSnapshot {
   relayUrl: string;
   localRelayUrl: string | null;
   hostEnabled: boolean;
+  accessMode: RemoteAccessMode;
+  defaultPermissions: RemoteSessionPermissions;
   independentCursor: boolean;
   hasPassword: boolean;
   activeSessionsCount: number;
+  activeSessions: RemoteActiveSessionInfo[];
   savedPeers: RemoteSavedPeer[];
+  recentSessions: RemoteRecentSession[];
 }
 
 export interface RemoteConfigUpdateInput {
   deviceName?: string;
   relayUrl?: string;
   hostEnabled?: boolean;
+  accessMode?: RemoteAccessMode;
+  defaultPermissions?: Partial<RemoteSessionPermissions>;
   independentCursor?: boolean;
   password?: string;
   regenerateDeviceId?: boolean;
@@ -994,15 +1051,114 @@ export interface RemoteChallengePayload {
   iterations: number;
   nonce: string;
   hostName: string;
+  accessMode: RemoteAccessMode;
+  allowInteractive: boolean;
+  allowPassword: boolean;
 }
 
 export type RemoteComboId =
   | 'win'
   | 'ctrl+c'
   | 'ctrl+v'
+  | 'ctrl+x'
+  | 'ctrl+a'
+  | 'ctrl+z'
   | 'alt+tab'
+  | 'alt+f4'
+  | 'ctrl+shift+esc'
+  | 'win+d'
+  | 'win+r'
+  | 'win+e'
+  | 'win+l'
+  | 'printscreen'
   | 'esc'
   | 'del';
+
+export type RemoteSystemActionId =
+  | 'lock-workstation'
+  | 'open-task-manager'
+  | 'restart-pc'
+  | 'cancel-restart';
+
+export interface RemoteSystemInfo {
+  hostname: string;
+  platform: string;
+  osRelease: string;
+  arch: string;
+  cpuModel: string;
+  cpuCores: number;
+  totalMemBytes: number;
+  freeMemBytes: number;
+  uptimeSec: number;
+  localIps: string[];
+  username: string;
+  displaysCount: number;
+}
+
+export interface RemoteFileEntry {
+  name: string;
+  path: string;
+  isDir: boolean;
+  size: number;
+  mtimeMs: number;
+}
+
+export interface RemoteFileShortcut {
+  label: string;
+  path: string;
+}
+
+export interface RemoteFileListResult {
+  ok: boolean;
+  path: string;
+  parentPath: string | null;
+  entries: RemoteFileEntry[];
+  roots: string[];
+  shortcuts: RemoteFileShortcut[];
+  error?: string;
+}
+
+export interface RemoteFileChunkReadResult {
+  ok: boolean;
+  dataBase64?: string;
+  bytesRead?: number;
+  totalSize?: number;
+  eof?: boolean;
+  error?: string;
+}
+
+export interface RemoteFileChunkWriteResult {
+  ok: boolean;
+  savedPath?: string;
+  bytesWritten?: number;
+  error?: string;
+}
+
+export interface RemoteChatMessage {
+  id: string;
+  sender: 'host' | 'controller';
+  senderName: string;
+  text: string;
+  timestamp: number;
+}
+
+export type RemoteWhiteboardTool = 'pen' | 'arrow' | 'rect' | 'laser';
+
+export interface RemoteWhiteboardStroke {
+  id: string;
+  tool: RemoteWhiteboardTool;
+  color: string;
+  width: number;
+  points: Array<{ x: number; y: number }>;
+}
+
+export interface RemoteViewerStats {
+  rttMs: number | null;
+  fps: number | null;
+  bitrateKbps: number | null;
+  width: number;
+  height: number;
+}
 
 export type RemoteInputEvent =
   | { t: 'mm'; x: number; y: number }

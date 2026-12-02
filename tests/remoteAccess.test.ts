@@ -25,7 +25,15 @@ import {
 import {
   validateRemoteConfigUpdate,
   validateRemoteInputPayload,
+  validateRemotePermissionsPatch,
+  validateRemoteSystemAction,
+  validateRemoteWhiteboardStroke,
 } from '../src/shared/ipc';
+import {
+  RemoteFileTransferManager,
+  sanitizeRemoteFileName,
+} from '../src/main/remoteFileTransfer';
+import { collectRemoteSystemInfo } from '../src/main/remoteSystemInfo';
 // @ts-expect-error ESM zero-dep relay server
 import { createRelayServer } from '../remote-relay/server.mjs';
 
@@ -542,5 +550,245 @@ describe('NavEasy Remote — Auth, Input Mapping & Signaling Relay', () => {
     expect(
       buildControllerRelayCandidates('http://192.168.1.10:8787'),
     ).toEqual(['http://192.168.1.10:8787']);
+  });
+
+  it('supports AnyDesk access modes (unattended/both/interactive), live per-session permissions, favorites & recent history', () => {
+    const dir = makeTempDir();
+    const storagePath = path.join(dir, 'naveasy-remote.json');
+    const mgr = new RemoteManager({
+      storagePath,
+      defaultDeviceName: 'Host-AnyDesk',
+    });
+
+    // Interactive mode can be enabled even without personal password
+    const interactiveState = mgr.updateConfig({
+      accessMode: 'interactive',
+      hostEnabled: true,
+      defaultPermissions: { fileTransfer: false, audio: true },
+    });
+    expect(interactiveState.hostEnabled).toBe(true);
+    expect(interactiveState.accessMode).toBe('interactive');
+    expect(interactiveState.defaultPermissions.fileTransfer).toBe(false);
+    expect(interactiveState.defaultPermissions.audio).toBe(true);
+
+    // Challenge advertises allowInteractive=true, allowPassword=false
+    const ch = mgr.createChallenge('rs-inter-1', 'Suporte TI');
+    expect(ch.allowInteractive).toBe(true);
+    expect(ch.allowPassword).toBe(false);
+
+    // Approve interactively with View-Only (controlInput: false) + fileTransfer: true
+    const approved = mgr.approveInteractiveSession({
+      sessionId: 'rs-inter-1',
+      controllerLabel: 'Suporte TI',
+      permissions: { controlInput: false, fileTransfer: true },
+    });
+    expect(approved.ok).toBe(true);
+    expect(mgr.isSessionAuthorized('rs-inter-1')).toBe(true);
+    expect(mgr.hasSessionPermission('rs-inter-1', 'controlInput')).toBe(false);
+    expect(mgr.hasSessionPermission('rs-inter-1', 'fileTransfer')).toBe(true);
+
+    // Live toggle permissions & security flags
+    const updatedPerm = mgr.updateSessionPermissions('rs-inter-1', {
+      controlInput: true,
+      privacyScreen: true,
+    });
+    expect(updatedPerm?.controlInput).toBe(true);
+    mgr.setSessionFlags('rs-inter-1', {
+      privacyActive: true,
+      hostInputBlocked: true,
+      lockOnDisconnect: true,
+    });
+    expect(mgr.hasAnyPrivacyActive()).toBe(true);
+    expect(mgr.hasAnyHostInputBlocked()).toBe(true);
+
+    // Revoking privacyScreen clears privacyActive automatically
+    mgr.updateSessionPermissions('rs-inter-1', { privacyScreen: false });
+    expect(mgr.hasAnyPrivacyActive()).toBe(false);
+
+    // Address book favorites + groups + recent sessions
+    let snap = mgr.savePeer({
+      deviceId: '555 444 333',
+      label: 'Servidor Financeiro',
+      group: 'Servidores',
+      favorite: true,
+    });
+    expect(snap.savedPeers[0].favorite).toBe(true);
+    expect(snap.savedPeers[0].group).toBe('Servidores');
+
+    snap = mgr.toggleFavoritePeer(snap.savedPeers[0].id);
+    expect(snap.savedPeers[0].favorite).toBe(false);
+
+    // Ending session records incoming history & returns lockOnDisconnect flag
+    const ended = mgr.endSession('rs-inter-1');
+    expect(ended?.lockOnDisconnect).toBe(true);
+    expect(mgr.getPublicState().recentSessions.length).toBeGreaterThanOrEqual(1);
+    expect(mgr.getPublicState().recentSessions[0].direction).toBe('incoming');
+
+    // Reload from disk to verify persistence of accessMode, defaultPermissions, savedPeers, recentSessions
+    const mgr2 = new RemoteManager({ storagePath });
+    const reloaded = mgr2.getPublicState();
+    expect(reloaded.accessMode).toBe('interactive');
+    expect(reloaded.defaultPermissions.fileTransfer).toBe(false);
+    expect(reloaded.savedPeers[0].group).toBe('Servidores');
+    expect(reloaded.recentSessions.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('safely lists directories, creates folders, transfers chunks (upload/download), and rejects path traversal in RemoteFileTransferManager', () => {
+    const dir = makeTempDir();
+    const ft = new RemoteFileTransferManager();
+
+    // Sanitization checks
+    expect(sanitizeRemoteFileName('report.pdf')).toBe('report.pdf');
+    expect(sanitizeRemoteFileName('../evil.exe')).toBe('evil.exe');
+    expect(sanitizeRemoteFileName('..')).toBeNull();
+    expect(sanitizeRemoteFileName('bad:name?.txt')).toBeNull();
+
+    // Create subfolder
+    const mk = ft.createDirectory(dir, 'Documentos_Teste');
+    expect(mk.ok).toBe(true);
+    expect(mk.createdPath).toBeTruthy();
+
+    // Reject invalid folder name
+    expect(ft.createDirectory(dir, 'bad|name').ok).toBe(false);
+
+    // Upload file in 2 chunks
+    const payload = Buffer.from('Hello AnyDesk-style NavEasy Remote File Transfer! '.repeat(50), 'utf8');
+    const half = Math.floor(payload.length / 2);
+    const w1 = ft.writeUploadChunk({
+      sessionId: 'rs-ft-1',
+      transferId: 'ul-1',
+      targetDir: mk.createdPath!,
+      fileName: 'notes.txt',
+      offset: 0,
+      dataBase64: payload.subarray(0, half).toString('base64'),
+      totalSize: payload.length,
+      done: false,
+    });
+    expect(w1.ok).toBe(true);
+
+    const w2 = ft.writeUploadChunk({
+      sessionId: 'rs-ft-1',
+      transferId: 'ul-1',
+      targetDir: mk.createdPath!,
+      fileName: 'notes.txt',
+      offset: half,
+      dataBase64: payload.subarray(half).toString('base64'),
+      totalSize: payload.length,
+      done: true,
+    });
+    expect(w2.ok).toBe(true);
+    expect(w2.savedPath).toBeTruthy();
+
+    // List directory sees folder and uploaded file
+    const listing = ft.listDirectory(mk.createdPath!);
+    expect(listing.ok).toBe(true);
+    expect(listing.entries).toHaveLength(1);
+    expect(listing.entries[0].name).toBe('notes.txt');
+    expect(listing.entries[0].size).toBe(payload.length);
+
+    // Download file back in chunks and verify exact byte match
+    const chunks: Buffer[] = [];
+    let offset = 0;
+    while (true) {
+      const r = ft.readFileChunk(w2.savedPath!, offset, 256);
+      expect(r.ok).toBe(true);
+      if (r.dataBase64) {
+        const b = Buffer.from(r.dataBase64, 'base64');
+        chunks.push(b);
+        offset += b.length;
+      }
+      if (r.eof) break;
+    }
+    expect(Buffer.concat(chunks).equals(payload)).toBe(true);
+
+    // Uploading same filename auto-suffixes (1) without clobbering existing file
+    const wDup = ft.writeUploadChunk({
+      sessionId: 'rs-ft-1',
+      transferId: 'ul-2',
+      targetDir: mk.createdPath!,
+      fileName: 'notes.txt',
+      offset: 0,
+      dataBase64: Buffer.from('v2').toString('base64'),
+      totalSize: 2,
+      done: true,
+    });
+    expect(wDup.ok).toBe(true);
+    expect(wDup.savedPath).toContain('notes (1).txt');
+
+    // Cancel partial upload removes temp .part file cleanly
+    ft.writeUploadChunk({
+      sessionId: 'rs-ft-1',
+      transferId: 'ul-cancel',
+      targetDir: mk.createdPath!,
+      fileName: 'partial.bin',
+      offset: 0,
+      dataBase64: Buffer.from('abc').toString('base64'),
+      totalSize: 100,
+      done: false,
+    });
+    expect(ft.cancelUpload('rs-ft-1', 'ul-cancel')).toBe(true);
+    const remainingFiles = fs.readdirSync(mk.createdPath!);
+    expect(remainingFiles.some((f) => f.endsWith('.part'))).toBe(false);
+    ft.dispose();
+  });
+
+  it('validates new AnyDesk IPC payloads (permissions, system actions, whiteboard strokes, combos) and collects system info', () => {
+    expect(
+      validateRemotePermissionsPatch({
+        controlInput: false,
+        fileTransfer: true,
+        privacyScreen: true,
+      }).ok,
+    ).toBe(true);
+    expect(validateRemotePermissionsPatch({ unknownPerm: true }).ok).toBe(false);
+    expect(validateRemotePermissionsPatch({ audio: 'yes' }).ok).toBe(false);
+
+    expect(validateRemoteSystemAction('lock-workstation').ok).toBe(true);
+    expect(validateRemoteSystemAction('open-task-manager').ok).toBe(true);
+    expect(validateRemoteSystemAction('restart-pc').ok).toBe(true);
+    expect(validateRemoteSystemAction('format-disk').ok).toBe(false);
+
+    expect(
+      validateRemoteInputPayload({
+        sessionId: 'rs-1234',
+        sourceId: 'screen:0:0',
+        event: { t: 'combo', combo: 'ctrl+shift+esc' },
+      }).ok,
+    ).toBe(true);
+    expect(
+      validateRemoteInputPayload({
+        sessionId: 'rs-1234',
+        sourceId: 'screen:0:0',
+        event: { t: 'combo', combo: 'win+l' },
+      }).ok,
+    ).toBe(true);
+
+    expect(
+      validateRemoteWhiteboardStroke({
+        id: 'wb-1',
+        tool: 'arrow',
+        color: '#ef4444',
+        width: 4,
+        points: [
+          { x: 0.1, y: 0.2 },
+          { x: 0.8, y: 0.7 },
+        ],
+      }).ok,
+    ).toBe(true);
+    expect(
+      validateRemoteWhiteboardStroke({
+        id: 'wb-bad',
+        tool: 'arrow',
+        color: 'javascript:alert(1)',
+        width: 4,
+        points: [{ x: 0.1, y: 0.2 }],
+      }).ok,
+    ).toBe(false);
+
+    const sysInfo = collectRemoteSystemInfo(2);
+    expect(sysInfo.hostname.length).toBeGreaterThan(0);
+    expect(sysInfo.cpuCores).toBeGreaterThanOrEqual(1);
+    expect(sysInfo.totalMemBytes).toBeGreaterThan(0);
+    expect(sysInfo.displaysCount).toBe(2);
   });
 });

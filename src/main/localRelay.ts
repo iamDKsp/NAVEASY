@@ -327,7 +327,11 @@ export class LocalLanRelayServer {
       peer.role = 'controller';
       peer.sessionId = sessionId;
       this.sessions.set(sessionId, { host, controller: peer, authenticated: false });
-      host.sendJson({ type: 'auth-request', sessionId });
+      host.sendJson({
+        type: 'auth-request',
+        sessionId,
+        controllerLabel: String(msg.controllerLabel || 'Cliente Remoto').slice(0, 48),
+      });
       return;
     }
 

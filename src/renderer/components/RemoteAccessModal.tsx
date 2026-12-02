@@ -1,26 +1,27 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
-  ArrowLeft,
-  ArrowRight,
+  ArrowDownLeft,
+  ArrowUpRight,
   Check,
-  Clipboard,
+  Clock,
   Copy,
   ExternalLink,
+  Hand,
   KeyRound,
   Link2,
-  Maximize2,
   Monitor,
   MousePointer2,
   Power,
   RefreshCw,
-  RotateCw,
+  Search,
   Server,
+  Shield,
   ShieldCheck,
+  Star,
   Trash2,
   Wifi,
   X,
-  Zap,
 } from 'lucide-react';
 import {
   DEFAULT_REMOTE_RELAY_URL,
@@ -28,15 +29,31 @@ import {
   parseRemoteWebLink,
 } from '@shared/remoteConfig';
 import type {
-  RemoteComboId,
+  RemoteAccessMode,
   RemoteConfigUpdateInput,
+  RemoteSessionPermissions,
   RemoteStateSnapshot,
 } from '@shared/types';
-import type {
-  RelayConnectionStatus,
-  RemoteFallbackFrame,
-  RemoteViewerSession,
-} from '../hooks/useRemoteAccess';
+import type { RelayConnectionStatus } from '../hooks/useRemoteAccess';
+import { formatSessionDuration } from '../utils/remoteHelpers';
+
+export {
+  RemoteViewerOverlay,
+  type RemoteViewerOverlayProps,
+} from './RemoteViewerOverlay';
+
+const PERM_LABELS: Array<{
+  key: keyof RemoteSessionPermissions;
+  label: string;
+}> = [
+  { key: 'controlInput', label: 'Mouse/Teclado' },
+  { key: 'clipboard', label: 'Clipboard' },
+  { key: 'fileTransfer', label: 'Arquivos' },
+  { key: 'audio', label: 'Áudio' },
+  { key: 'systemActions', label: 'Sistema' },
+  { key: 'privacyScreen', label: 'Privacidade' },
+  { key: 'blockHostInput', label: 'Bloquear Local' },
+];
 
 export interface RemoteAccessModalProps {
   remoteState: RemoteStateSnapshot;
@@ -53,14 +70,19 @@ export interface RemoteAccessModalProps {
     deviceId: string;
     label: string;
     relayUrl?: string;
+    favorite?: boolean;
+    group?: string;
+    notes?: string;
   }) => Promise<void>;
   onRemovePeer: (peerId: string) => Promise<void>;
+  onToggleFavoritePeer: (peerId: string) => Promise<void>;
   onToggleLocalRelay: () => Promise<void>;
   onKickAllSessions: () => void;
   onConnectToPeer: (params: {
     deviceId: string;
-    password: string;
+    password?: string;
     relayUrl: string;
+    requestInteractive?: boolean;
   }) => Promise<boolean>;
 }
 
@@ -75,6 +97,7 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
   onUpdateConfig,
   onSavePeer,
   onRemovePeer,
+  onToggleFavoritePeer,
   onToggleLocalRelay,
   onKickAllSessions,
   onConnectToPeer,
@@ -88,16 +111,23 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
   const [hostErr, setHostErr] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<'id' | 'link' | null>(null);
 
-  // Connect tab state
+  // Connect & Address Book state
+  const [bookFilter, setBookFilter] = useState<'all' | 'favorites' | 'recent'>(
+    'all',
+  );
+  const [bookSearch, setBookSearch] = useState('');
   const [targetId, setTargetId] = useState('');
   const [targetLabel, setTargetLabel] = useState('');
+  const [targetGroup, setTargetGroup] = useState('');
   const [targetPassword, setTargetPassword] = useState('');
   const [targetRelayUrl, setTargetRelayUrl] = useState(
     remoteState.relayUrl || remoteState.localRelayUrl || '',
   );
   const targetRelayManualRef = useRef(false);
   const [saveFavorite, setSaveFavorite] = useState(true);
-  const [connecting, setConnecting] = useState(false);
+  const [connectingMode, setConnectingMode] = useState<
+    'password' | 'interactive' | null
+  >(null);
 
   useEffect(() => {
     setDeviceName(remoteState.deviceName);
@@ -171,7 +201,11 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
   const handleToggleHostEnabled = async () => {
     setHostErr(null);
     setHostFeedback(null);
-    if (!remoteState.hostEnabled && !remoteState.hasPassword) {
+    const allowsInteractive =
+      remoteState.accessMode === 'interactive' ||
+      remoteState.accessMode === 'both';
+
+    if (!remoteState.hostEnabled && !remoteState.hasPassword && !allowsInteractive) {
       if (newPassword.length >= 6) {
         const cleanHostRelay = relayUrl.trim()
           ? normalizeRelayHttpUrl(relayUrl) || relayUrl.trim()
@@ -186,7 +220,7 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
         return;
       }
       setHostErr(
-        'Defina uma senha pessoal (mínimo 6 caracteres) abaixo antes de ativar.',
+        'Defina uma senha pessoal (mínimo 6 caracteres) ou mude o modo de acesso para "Aprovação na tela".',
       );
       return;
     }
@@ -219,8 +253,7 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
     setTargetRelayUrl(rawValue);
   };
 
-  const handleConnectSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const triggerConnect = async (mode: 'password' | 'interactive') => {
     onClearViewerError();
 
     const idLink = parseRemoteWebLink(targetId);
@@ -243,12 +276,13 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
       setTargetRelayUrl(resolvedRelay);
     }
 
-    setConnecting(true);
+    setConnectingMode(mode);
     try {
       const ok = await onConnectToPeer({
         deviceId: resolvedId || targetId,
-        password: targetPassword,
+        password: mode === 'password' ? targetPassword : '',
         relayUrl: resolvedRelay,
+        requestInteractive: mode === 'interactive',
       });
       if (ok) {
         if (saveFavorite) {
@@ -256,14 +290,51 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
             deviceId: resolvedId || targetId,
             label: targetLabel.trim() || resolvedId || targetId,
             relayUrl: resolvedRelay || undefined,
+            ...(targetGroup.trim() ? { group: targetGroup.trim() } : {}),
           });
         }
         onClose();
       }
     } finally {
-      setConnecting(false);
+      setConnectingMode(null);
     }
   };
+
+  const handleConnectSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await triggerConnect(targetPassword.trim() ? 'password' : 'interactive');
+  };
+
+  const filteredPeers = useMemo(() => {
+    const q = bookSearch.trim().toLowerCase();
+    return [...remoteState.savedPeers]
+      .filter((p) => {
+        if (bookFilter === 'favorites' && !p.favorite) return false;
+        if (!q) return true;
+        return (
+          p.label.toLowerCase().includes(q) ||
+          p.deviceId.toLowerCase().includes(q) ||
+          (p.group || '').toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => {
+        if (Boolean(a.favorite) !== Boolean(b.favorite)) {
+          return a.favorite ? -1 : 1;
+        }
+        return (b.lastConnectedAt ?? b.createdAt) - (a.lastConnectedAt ?? a.createdAt);
+      });
+  }, [bookFilter, bookSearch, remoteState.savedPeers]);
+
+  const filteredRecent = useMemo(() => {
+    const q = bookSearch.trim().toLowerCase();
+    return (remoteState.recentSessions ?? []).filter((r) => {
+      if (!q) return true;
+      return (
+        r.label.toLowerCase().includes(q) ||
+        r.deviceId.toLowerCase().includes(q)
+      );
+    });
+  }, [bookSearch, remoteState.recentSessions]);
 
   const statusBadge = !remoteState.hostEnabled
     ? {
@@ -273,7 +344,7 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
       }
     : relayStatus === 'online'
       ? {
-          label: 'Online · pronto para conexão direta',
+          label: 'Online · pronto para conexão',
           cls: 'border-ok-border bg-ok-bg text-ok',
           dot: 'bg-ok',
         }
@@ -298,17 +369,17 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
     >
       <div
         data-remote-modal="true"
-        className="surface-modal flex max-h-[90vh] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-line-strong bg-surface"
+        className="surface-modal flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-line-strong bg-surface"
       >
         {/* Header */}
         <div className="flex items-start justify-between gap-3 border-b border-line px-5 py-3.5">
           <div>
             <h3 className="font-brand text-sm font-bold tracking-tight text-ink">
-              NavEasy Remote — Controle do PC Inteiro
+              NavEasy Remote — Acesso Remoto Completo
             </h3>
             <p className="mt-0.5 text-xs text-ink-muted">
-              Acesso direto sem supervisão (ID fixo + senha pessoal, criptografia
-              WebRTC).
+              Controle total com WebRTC HD, arquivos, chat, quadro branco, modo
+              privacidade, aprovação na tela e modo paralelo.
             </p>
           </div>
           <button
@@ -322,7 +393,7 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
         </div>
 
         {/* Body */}
-        <div className="overflow-y-auto px-5 py-4 space-y-4">
+        <div className="space-y-4 overflow-y-auto px-5 py-4">
           {/* Tabs */}
           <div className="grid grid-cols-2 gap-1 rounded-lg border border-line bg-canvas p-1">
             <button
@@ -349,7 +420,7 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
               }`}
             >
               <ExternalLink className="h-3.5 w-3.5" />
-              Conectar a outro PC
+              Conectar &amp; Catálogo
             </button>
           </div>
 
@@ -408,15 +479,14 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
                   </span>
                 </div>
 
-                {/* Unattended Host Toggle */}
+                {/* Host Enable Toggle */}
                 <div className="mt-3 flex items-center justify-between gap-3 border-t border-line pt-3">
                   <div>
                     <div className="text-xs font-medium text-ink">
-                      Permitir acesso remoto sem aprovação na tela
+                      Ativar recebimento de conexões remotas neste PC
                     </div>
                     <div className="text-[11px] text-ink-muted">
-                      Basta digitar seu ID e sua senha pessoal de outro PC ou
-                      celular.
+                      Permite conectar a partir de outro NavEasy ou navegador.
                     </div>
                   </div>
                   <button
@@ -437,6 +507,93 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
                   </button>
                 </div>
 
+                {/* AnyDesk Access Mode Selector */}
+                <div className="mt-3 border-t border-line pt-3">
+                  <div className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-ink">
+                    <Shield className="h-3.5 w-3.5 text-accent-text" />
+                    Modo de Autenticação
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(
+                      [
+                        [
+                          'unattended',
+                          'Somente Senha',
+                          'Acesso direto sem supervisão',
+                        ],
+                        [
+                          'both',
+                          'Senha ou Aceitar',
+                          'Aceita senha OU aprovação na tela',
+                        ],
+                        [
+                          'interactive',
+                          'Sempre Aceitar',
+                          'Sempre mostra Aceitar / Recusar',
+                        ],
+                      ] as Array<[RemoteAccessMode, string, string]>
+                    ).map(([mode, title, desc]) => {
+                      const active = remoteState.accessMode === mode;
+                      return (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() =>
+                            void onUpdateConfig({ accessMode: mode })
+                          }
+                          className={`rounded-lg border p-2 text-left transition ${
+                            active
+                              ? 'border-accent-border bg-accent-soft'
+                              : 'border-line bg-surface hover:bg-elevated'
+                          }`}
+                        >
+                          <div
+                            className={`text-[11px] font-semibold ${
+                              active ? 'text-accent-text' : 'text-ink'
+                            }`}
+                          >
+                            {title}
+                          </div>
+                          <div className="mt-0.5 text-[10px] leading-snug text-ink-muted">
+                            {desc}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Default Session Permissions Profile */}
+                <div className="mt-3 border-t border-line pt-3">
+                  <div className="mb-1.5 text-[11px] font-medium text-ink">
+                    Permissões padrão para sessões recebidas
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {PERM_LABELS.map(({ key, label }) => {
+                      const enabled = remoteState.defaultPermissions[key];
+                      return (
+                        <button
+                          key={key}
+                          type="button"
+                          onClick={() =>
+                            void onUpdateConfig({
+                              defaultPermissions: { [key]: !enabled },
+                            })
+                          }
+                          className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[10px] font-medium transition ${
+                            enabled
+                              ? 'border-ok-border bg-ok-bg text-ok'
+                              : 'border-line bg-surface text-ink-muted line-through'
+                          }`}
+                        >
+                          {enabled && <Check className="h-2.5 w-2.5" />}
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 {/* Independent 2nd Mouse Cursor Toggle */}
                 <div className="mt-3 flex items-center justify-between gap-3 border-t border-line pt-3">
                   <div className="flex items-start gap-2">
@@ -446,9 +603,9 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
                         Mouse independente (2º cursor sem roubar o seu)
                       </div>
                       <div className="text-[11px] text-ink-muted">
-                        No Desktop exibe um 2º cursor dedicado sem puxar o seu; ou
-                        troque para &ldquo;⚡ Navegador Paralelo&rdquo; para 2º
-                        mouse + teclado 100% isolados.
+                        No Desktop exibe um 2º cursor dedicado; ou use o
+                        &ldquo;⚡ Navegador Paralelo&rdquo; para 2º mouse +
+                        teclado 100% isolados.
                       </div>
                     </div>
                   </div>
@@ -496,7 +653,7 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
                   </div>
                 )}
 
-                {/* Quick web link for phone / another browser */}
+                {/* Quick web link */}
                 {quickWebLink && (
                   <div className="mt-3 flex items-center justify-between gap-2 rounded-lg border border-line bg-surface px-2.5 py-2">
                     <div className="flex min-w-0 items-center gap-2">
@@ -631,48 +788,174 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
             </div>
           ) : (
             <div className="space-y-4">
-              {/* Saved PCs */}
-              {remoteState.savedPeers.length > 0 && (
-                <div>
-                  <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-ink-muted">
-                    Computadores salvos
-                  </div>
-                  <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                    {remoteState.savedPeers.map((peer) => (
-                      <div
-                        key={peer.id}
-                        className="flex items-center justify-between gap-2 rounded-lg border border-line bg-canvas px-2.5 py-2"
-                      >
+              {/* AnyDesk Address Book (Saved / Favorites / Recent + Search) */}
+              {(remoteState.savedPeers.length > 0 ||
+                (remoteState.recentSessions?.length ?? 0) > 0) && (
+                <div className="space-y-2 rounded-xl border border-line bg-canvas/70 p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1">
+                      {(
+                        [
+                          ['all', `Salvos (${remoteState.savedPeers.length})`],
+                          [
+                            'favorites',
+                            `Favoritos (${remoteState.savedPeers.filter((p) => p.favorite).length})`,
+                          ],
+                          [
+                            'recent',
+                            `Recentes (${remoteState.recentSessions?.length ?? 0})`,
+                          ],
+                        ] as const
+                      ).map(([id, label]) => (
                         <button
+                          key={id}
                           type="button"
-                          onClick={() => {
-                            setTargetId(peer.deviceId);
-                            setTargetLabel(peer.label);
-                            if (peer.relayUrl) {
-                              setTargetRelayUrl(peer.relayUrl);
-                              targetRelayManualRef.current = true;
-                            }
-                          }}
-                          className="min-w-0 flex-1 text-left"
+                          onClick={() => setBookFilter(id)}
+                          className={`rounded-md px-2 py-1 text-[11px] font-medium transition ${
+                            bookFilter === id
+                              ? 'bg-accent text-accent-fg'
+                              : 'text-ink-muted hover:bg-elevated hover:text-ink'
+                          }`}
                         >
-                          <div className="truncate text-xs font-medium text-ink">
-                            {peer.label}
-                          </div>
-                          <div className="font-mono text-[10px] text-ink-muted">
-                            {peer.deviceId}
-                          </div>
+                          {label}
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => void onRemovePeer(peer.id)}
-                          className="rounded p-1 text-ink-subtle transition hover:bg-err-bg hover:text-err"
-                          title="Remover favorito"
-                        >
-                          <Trash2 className="h-3 w-3" />
-                        </button>
-                      </div>
-                    ))}
+                      ))}
+                    </div>
+
+                    <div className="relative">
+                      <Search className="pointer-events-none absolute left-2 top-1.5 h-3 w-3 text-ink-subtle" />
+                      <input
+                        type="text"
+                        value={bookSearch}
+                        onChange={(e) => setBookSearch(e.target.value)}
+                        placeholder="Filtrar PC..."
+                        className="h-6 w-40 rounded-md border border-line bg-surface pl-6 pr-2 text-[11px] text-ink placeholder:text-ink-subtle focus:border-accent focus:outline-none"
+                      />
+                    </div>
                   </div>
+
+                  {bookFilter === 'recent' ? (
+                    <div className="max-h-36 space-y-1 overflow-y-auto">
+                      {filteredRecent.length === 0 ? (
+                        <div className="py-3 text-center text-[11px] text-ink-subtle">
+                          Nenhuma sessão recente registrada.
+                        </div>
+                      ) : (
+                        filteredRecent.map((rec) => (
+                          <button
+                            key={rec.id}
+                            type="button"
+                            onClick={() => {
+                              if (rec.direction === 'outgoing') {
+                                setTargetId(rec.deviceId);
+                                setTargetLabel(rec.label);
+                                if (rec.relayUrl) {
+                                  setTargetRelayUrl(rec.relayUrl);
+                                  targetRelayManualRef.current = true;
+                                }
+                              }
+                            }}
+                            className="flex w-full items-center justify-between gap-2 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-left transition hover:border-line-strong"
+                          >
+                            <div className="flex min-w-0 items-center gap-2">
+                              {rec.direction === 'outgoing' ? (
+                                <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-accent-text" />
+                              ) : (
+                                <ArrowDownLeft className="h-3.5 w-3.5 shrink-0 text-ok" />
+                              )}
+                              <div className="min-w-0">
+                                <div className="truncate text-xs font-medium text-ink">
+                                  {rec.label}
+                                </div>
+                                <div className="font-mono text-[10px] text-ink-muted">
+                                  {rec.direction === 'outgoing'
+                                    ? rec.deviceId
+                                    : 'Conexão recebida'}
+                                </div>
+                              </div>
+                            </div>
+                            <div className="flex shrink-0 items-center gap-1.5 font-mono text-[10px] text-ink-subtle">
+                              <Clock className="h-3 w-3" />
+                              <span>
+                                {formatSessionDuration(rec.durationSec)}
+                              </span>
+                            </div>
+                          </button>
+                        ))
+                      )}
+                    </div>
+                  ) : (
+                    <div className="grid max-h-40 grid-cols-1 gap-1.5 overflow-y-auto sm:grid-cols-2">
+                      {filteredPeers.length === 0 ? (
+                        <div className="col-span-2 py-3 text-center text-[11px] text-ink-subtle">
+                          Nenhum computador encontrado neste filtro.
+                        </div>
+                      ) : (
+                        filteredPeers.map((peer) => (
+                          <div
+                            key={peer.id}
+                            className="flex items-center justify-between gap-1.5 rounded-lg border border-line bg-surface px-2.5 py-2 transition hover:border-line-strong"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => void onToggleFavoritePeer(peer.id)}
+                              className={`shrink-0 rounded p-0.5 transition ${
+                                peer.favorite
+                                  ? 'text-amber-400'
+                                  : 'text-ink-subtle hover:text-amber-400'
+                              }`}
+                              title={
+                                peer.favorite
+                                  ? 'Remover dos favoritos'
+                                  : 'Marcar como favorito'
+                              }
+                            >
+                              <Star
+                                className={`h-3.5 w-3.5 ${
+                                  peer.favorite ? 'fill-current' : ''
+                                }`}
+                              />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setTargetId(peer.deviceId);
+                                setTargetLabel(peer.label);
+                                setTargetGroup(peer.group || '');
+                                if (peer.relayUrl) {
+                                  setTargetRelayUrl(peer.relayUrl);
+                                  targetRelayManualRef.current = true;
+                                }
+                              }}
+                              className="min-w-0 flex-1 text-left"
+                            >
+                              <div className="flex items-center gap-1.5">
+                                <span className="truncate text-xs font-medium text-ink">
+                                  {peer.label}
+                                </span>
+                                {peer.group && (
+                                  <span className="shrink-0 rounded bg-canvas px-1.5 py-0.5 text-[9px] text-ink-muted">
+                                    {peer.group}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="font-mono text-[10px] text-ink-muted">
+                                {peer.deviceId}
+                              </div>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void onRemovePeer(peer.id)}
+                              className="rounded p-1 text-ink-subtle transition hover:bg-err-bg hover:text-err"
+                              title="Remover do catálogo"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -694,20 +977,19 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
                   </label>
                   <label className="block">
                     <span className="mb-1 block text-[11px] font-medium text-ink-secondary">
-                      Senha pessoal
+                      Senha pessoal (vazio = pedir aprovação)
                     </span>
                     <input
                       type="password"
                       value={targetPassword}
                       onChange={(e) => setTargetPassword(e.target.value)}
-                      placeholder="Senha do PC remoto"
-                      required
+                      placeholder="Senha fixa ou deixe vazio"
                       className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-xs text-ink placeholder:text-ink-subtle focus:border-accent focus:outline-none"
                     />
                   </label>
                 </div>
 
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                   <label className="block">
                     <span className="mb-1 block text-[11px] font-medium text-ink-secondary">
                       Apelido (opcional)
@@ -717,6 +999,19 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
                       value={targetLabel}
                       onChange={(e) => setTargetLabel(e.target.value)}
                       placeholder="Ex: PC Escritório"
+                      className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-xs text-ink placeholder:text-ink-subtle focus:border-accent focus:outline-none"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="mb-1 block text-[11px] font-medium text-ink-secondary">
+                      Grupo / Tag (opcional)
+                    </span>
+                    <input
+                      type="text"
+                      value={targetGroup}
+                      onChange={(e) => setTargetGroup(e.target.value)}
+                      placeholder="Ex: Servidor, Cliente"
+                      maxLength={32}
                       className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-xs text-ink placeholder:text-ink-subtle focus:border-accent focus:outline-none"
                     />
                   </label>
@@ -743,7 +1038,7 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
                     onChange={(e) => setSaveFavorite(e.target.checked)}
                     className="h-3.5 w-3.5 rounded accent-accent"
                   />
-                  <span>Salvar este PC na lista rápida</span>
+                  <span>Salvar este PC no catálogo de endereços</span>
                 </label>
 
                 {viewerError && (
@@ -753,7 +1048,7 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
                   </div>
                 )}
 
-                <div className="flex justify-end gap-2 pt-1">
+                <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
                   <button
                     type="button"
                     onClick={onClose}
@@ -762,11 +1057,25 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
                     Cancelar
                   </button>
                   <button
+                    type="button"
+                    disabled={connectingMode !== null || !targetId.trim()}
+                    onClick={() => void triggerConnect('interactive')}
+                    className="flex items-center gap-1.5 rounded-lg border border-accent-border bg-accent-soft px-3.5 py-1.5 text-xs font-semibold text-accent-text transition hover:bg-accent hover:text-accent-fg disabled:opacity-50"
+                    title="Conectar sem senha — exibe janela Aceitar / Recusar na tela do PC remoto"
+                  >
+                    <Hand className="h-3.5 w-3.5" />
+                    {connectingMode === 'interactive'
+                      ? 'Solicitando...'
+                      : 'Pedir Aprovação'}
+                  </button>
+                  <button
                     type="submit"
-                    disabled={connecting}
+                    disabled={connectingMode !== null}
                     className="rounded-lg bg-accent px-4 py-1.5 text-xs font-semibold text-accent-fg transition hover:bg-accent-hover disabled:opacity-50"
                   >
-                    {connecting ? 'Conectando...' : 'Controlar PC'}
+                    {connectingMode === 'password'
+                      ? 'Conectando...'
+                      : 'Controlar PC'}
                   </button>
                 </div>
               </form>
@@ -774,497 +1083,6 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
           )}
         </div>
       </div>
-    </div>
-  );
-};
-
-// ============================================================================
-// Full-Screen Remote Desktop Viewer Overlay (Controller Mode inside NavEasy)
-// ============================================================================
-
-export interface RemoteViewerOverlayProps {
-  session: RemoteViewerSession;
-  onDisconnect: () => void;
-  onSendControl: (payload: Record<string, unknown>) => void;
-  onSendCombo: (combo: RemoteComboId) => void;
-  onVideoReady?: () => void;
-  registerFallbackFrameHandler?: (
-    handler: ((frame: RemoteFallbackFrame) => void) | null,
-  ) => void;
-}
-
-export const RemoteViewerOverlay: React.FC<RemoteViewerOverlayProps> = ({
-  session,
-  onDisconnect,
-  onSendControl,
-  onSendCombo,
-  onVideoReady,
-  registerFallbackFrameHandler,
-}) => {
-  const containerRef = useRef<HTMLDivElement>(null);
-  const stageRef = useRef<HTMLDivElement>(null);
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const canvasDecodingRef = useRef(false);
-  const lastMoveRef = useRef(0);
-  const [clipDrawerOpen, setClipDrawerOpen] = useState(false);
-  const [clipText, setClipText] = useState('');
-  const [parallelUrlInput, setParallelUrlInput] = useState(
-    session.parallelUrl || '',
-  );
-
-  const isParallelMode = session.activeSourceId.startsWith('parallel:');
-  const isRelayTransport = session.transport === 'relay';
-
-  useEffect(() => {
-    setParallelUrlInput(session.parallelUrl || '');
-  }, [session.parallelUrl]);
-
-  useEffect(() => {
-    const v = videoRef.current;
-    if (v && session.stream) {
-      if (v.srcObject !== session.stream) {
-        v.srcObject = session.stream;
-      }
-      void v.play().catch(() => {});
-      stageRef.current?.focus();
-    }
-  }, [session.stream, isRelayTransport]);
-
-  useEffect(() => {
-    if (!registerFallbackFrameHandler) return;
-    registerFallbackFrameHandler((frame) => {
-      const canvas = canvasRef.current;
-      if (!canvas || canvasDecodingRef.current) return;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-      canvasDecodingRef.current = true;
-      const img = new Image();
-      img.onload = () => {
-        if (canvas.width !== frame.w || canvas.height !== frame.h) {
-          canvas.width = frame.w;
-          canvas.height = frame.h;
-        }
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        canvasDecodingRef.current = false;
-      };
-      img.onerror = () => {
-        canvasDecodingRef.current = false;
-      };
-      img.src = `data:image/jpeg;base64,${frame.jpeg}`;
-    });
-    return () => {
-      registerFallbackFrameHandler(null);
-    };
-  }, [registerFallbackFrameHandler]);
-
-  const mapPointer = (clientX: number, clientY: number) => {
-    const targetEl = isRelayTransport ? canvasRef.current : videoRef.current;
-    if (!targetEl) return null;
-    const rect = targetEl.getBoundingClientRect();
-    const vw = isRelayTransport
-      ? (canvasRef.current?.width || rect.width)
-      : (videoRef.current?.videoWidth || rect.width);
-    const vh = isRelayTransport
-      ? (canvasRef.current?.height || rect.height)
-      : (videoRef.current?.videoHeight || rect.height);
-    if (!vw || !vh || !rect.width || !rect.height) return null;
-
-    const videoAspect = vw / vh;
-    const boxAspect = rect.width / rect.height;
-    let renderW = rect.width;
-    let renderH = rect.height;
-    let offsetX = 0;
-    let offsetY = 0;
-    if (boxAspect > videoAspect) {
-      renderW = rect.height * videoAspect;
-      offsetX = (rect.width - renderW) / 2;
-    } else {
-      renderH = rect.width / videoAspect;
-      offsetY = (rect.height - renderH) / 2;
-    }
-    const nx = (clientX - rect.left - offsetX) / renderW;
-    const ny = (clientY - rect.top - offsetY) / renderH;
-    if (nx < 0 || nx > 1 || ny < 0 || ny > 1) return null;
-    return { x: Number(nx.toFixed(4)), y: Number(ny.toFixed(4)) };
-  };
-
-  const handleVideoFrameReady = () => {
-    const v = videoRef.current;
-    if (v && v.videoWidth > 0 && v.videoHeight > 0) {
-      onVideoReady?.();
-    }
-  };
-
-  return (
-    <div
-      ref={containerRef}
-      data-remote-viewer="true"
-      className="fixed inset-0 z-50 flex flex-col bg-canvas"
-    >
-      {/* Clean Viewer Toolbar */}
-      <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-line bg-surface px-3 text-xs select-none">
-        <div className="flex items-center gap-2 overflow-hidden">
-          <span className="inline-flex items-center gap-1.5 rounded-md border border-line bg-canvas px-2 py-1 font-medium text-ink">
-            <span
-              className={`h-2 w-2 rounded-full ${
-                session.status === 'connected' ? 'bg-ok' : 'bg-warn'
-              }`}
-            />
-            <span className="truncate">{session.hostName}</span>
-            <span
-              className={`rounded px-1 py-[1px] font-mono text-[9px] font-semibold uppercase ${
-                isRelayTransport
-                  ? 'bg-accent-soft text-accent-text'
-                  : 'bg-ok-bg text-ok'
-              }`}
-              title={
-                isRelayTransport
-                  ? 'Transmitindo via Relay WSS automático (compatível com qualquer rede/4G/firewall)'
-                  : 'Transmitindo via WebRTC P2P direto'
-              }
-            >
-              {isRelayTransport ? 'Relay' : 'P2P'}
-            </span>
-          </span>
-
-          {session.displays.length > 0 && (
-            <div className="flex items-center gap-1">
-              <select
-                value={session.activeSourceId}
-                onChange={(e) => {
-                  onSendControl({ t: 'display', sourceId: e.target.value });
-                  stageRef.current?.focus();
-                }}
-                className="h-7 max-w-[260px] rounded-md border border-line bg-canvas px-2 text-[11px] text-ink focus:border-accent focus:outline-none"
-                title="Alternar entre Monitor Desktop ou Modo Paralelo (2º Mouse + Teclado independentes)"
-              >
-                {session.displays.map((d) => (
-                  <option key={d.sourceId} value={d.sourceId}>
-                    {d.name}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                onClick={() => onSendControl({ t: 'refresh-displays' })}
-                className="flex h-7 w-7 items-center justify-center rounded-md border border-line bg-canvas text-ink-secondary transition hover:bg-elevated hover:text-ink"
-                title="Atualizar lista de monitores, abas e apps abertos"
-              >
-                <RefreshCw className="h-3 w-3" />
-              </button>
-            </div>
-          )}
-
-          {isParallelMode ? (
-            <span className="inline-flex items-center gap-1 rounded-md border border-accent-border bg-accent-soft px-2 py-1 text-[11px] font-medium text-accent-text">
-              <Zap className="h-3 w-3" />
-              Modo Paralelo · Zero interferência
-            </span>
-          ) : (
-            <button
-              type="button"
-              onClick={() => {
-                onSendControl({
-                  t: 'cursor-mode',
-                  independent: !session.independentCursor,
-                });
-                stageRef.current?.focus();
-              }}
-              className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition ${
-                session.independentCursor
-                  ? 'border-accent-border bg-accent-soft text-accent-text'
-                  : 'border-line bg-canvas text-ink-secondary hover:bg-elevated hover:text-ink'
-              }`}
-              title={
-                session.independentCursor
-                  ? '2º Mouse Independente ativo (não puxa o cursor do anfitrião). Clique para alternar.'
-                  : 'Mouse Direto (controla o cursor do Windows). Clique para ativar 2º Mouse Independente.'
-              }
-            >
-              <MousePointer2 className="h-3 w-3" />
-              {session.independentCursor ? '2º Mouse Ativo' : 'Mouse Direto'}
-            </button>
-          )}
-        </div>
-
-        <div className="flex shrink-0 items-center gap-1">
-          {(
-            [
-              ['win', 'Win'],
-              ['ctrl+c', 'Ctrl+C'],
-              ['ctrl+v', 'Ctrl+V'],
-              ['alt+tab', 'Alt+Tab'],
-            ] as Array<[RemoteComboId, string]>
-          ).map(([combo, label]) => (
-            <button
-              key={combo}
-              type="button"
-              onClick={() => {
-                onSendCombo(combo);
-                stageRef.current?.focus();
-              }}
-              className="rounded-md border border-line bg-canvas px-2 py-1 text-[11px] font-medium text-ink-secondary transition hover:bg-elevated hover:text-ink"
-            >
-              {label}
-            </button>
-          ))}
-
-          <button
-            type="button"
-            onClick={() => setClipDrawerOpen((p) => !p)}
-            className={`flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition ${
-              clipDrawerOpen
-                ? 'border-accent-border bg-accent-soft text-accent-text'
-                : 'border-line bg-canvas text-ink-secondary hover:bg-elevated hover:text-ink'
-            }`}
-            title="Enviar texto ou área de transferência"
-          >
-            <Clipboard className="h-3 w-3" />
-            Texto / Ctrl+V
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              if (!document.fullscreenElement) {
-                void containerRef.current?.requestFullscreen?.().catch(() => {});
-              } else {
-                void document.exitFullscreen?.().catch(() => {});
-              }
-            }}
-            className="flex h-7 w-7 items-center justify-center rounded-md border border-line bg-canvas text-ink-secondary transition hover:bg-elevated hover:text-ink"
-            title="Tela cheia"
-          >
-            <Maximize2 className="h-3.5 w-3.5" />
-          </button>
-
-          <button
-            type="button"
-            onClick={onDisconnect}
-            className="flex items-center gap-1 rounded-md border border-err-border bg-err-bg px-2.5 py-1 text-[11px] font-semibold text-err transition hover:opacity-90"
-          >
-            <Power className="h-3 w-3" />
-            Encerrar
-          </button>
-        </div>
-      </div>
-
-      {/* Parallel Browser Mini Address Bar (Zero-Interference 2nd Browser) */}
-      {isParallelMode && (
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (!parallelUrlInput.trim()) return;
-            onSendControl({ t: 'nav', action: 'url', url: parallelUrlInput.trim() });
-            stageRef.current?.focus();
-          }}
-          className="flex h-9 shrink-0 items-center gap-1.5 border-b border-line bg-canvas px-3 text-xs"
-        >
-          <button
-            type="button"
-            onClick={() => onSendControl({ t: 'nav', action: 'back' })}
-            className="flex h-6 w-6 items-center justify-center rounded border border-line bg-surface text-ink-secondary hover:bg-elevated hover:text-ink"
-            title="Voltar"
-          >
-            <ArrowLeft className="h-3 w-3" />
-          </button>
-          <button
-            type="button"
-            onClick={() => onSendControl({ t: 'nav', action: 'forward' })}
-            className="flex h-6 w-6 items-center justify-center rounded border border-line bg-surface text-ink-secondary hover:bg-elevated hover:text-ink"
-            title="Avançar"
-          >
-            <ArrowRight className="h-3 w-3" />
-          </button>
-          <button
-            type="button"
-            onClick={() => onSendControl({ t: 'nav', action: 'reload' })}
-            className="flex h-6 w-6 items-center justify-center rounded border border-line bg-surface text-ink-secondary hover:bg-elevated hover:text-ink"
-            title="Recarregar"
-          >
-            <RotateCw className="h-3 w-3" />
-          </button>
-          <input
-            type="text"
-            value={parallelUrlInput}
-            onChange={(e) => setParallelUrlInput(e.target.value)}
-            placeholder="Digite um endereço ou pesquisa para navegar em 2º plano sem atrapalhar o PC..."
-            className="h-6 flex-1 rounded-md border border-line bg-surface px-2.5 font-mono text-[11px] text-ink placeholder:text-ink-subtle focus:border-accent focus:outline-none"
-          />
-          <button
-            type="submit"
-            className="h-6 rounded-md bg-accent px-2.5 text-[11px] font-medium text-accent-fg hover:bg-accent-hover"
-          >
-            Ir
-          </button>
-        </form>
-      )}
-
-      {/* Live Video Stage */}
-      <div
-        ref={stageRef}
-        tabIndex={0}
-        onKeyDown={(e) => {
-          if (document.activeElement?.tagName === 'INPUT') {
-            return;
-          }
-          e.preventDefault();
-          onSendControl({ t: 'kd', code: e.code, key: e.key });
-        }}
-        onKeyUp={(e) => {
-          if (document.activeElement?.tagName === 'INPUT') {
-            return;
-          }
-          e.preventDefault();
-          onSendControl({ t: 'ku', code: e.code, key: e.key });
-        }}
-        className="relative flex min-h-0 flex-1 items-center justify-center bg-black outline-none"
-      >
-        <video
-          ref={videoRef}
-          autoPlay
-          playsInline
-          muted
-          onLoadedMetadata={() => {
-            void videoRef.current?.play().catch(() => {});
-            handleVideoFrameReady();
-          }}
-          onLoadedData={handleVideoFrameReady}
-          onPlaying={handleVideoFrameReady}
-          onResize={handleVideoFrameReady}
-          onContextMenu={(e) => e.preventDefault()}
-          onMouseMove={(e) => {
-            const now = performance.now();
-            if (now - lastMoveRef.current < 16) return;
-            lastMoveRef.current = now;
-            const pt = mapPointer(e.clientX, e.clientY);
-            if (pt) onSendControl({ t: 'mm', x: pt.x, y: pt.y });
-          }}
-          onMouseDown={(e) => {
-            e.preventDefault();
-            stageRef.current?.focus();
-            const pt = mapPointer(e.clientX, e.clientY);
-            if (pt) {
-              onSendControl({ t: 'mm', x: pt.x, y: pt.y });
-              onSendControl({ t: 'md', b: e.button, x: pt.x, y: pt.y });
-            }
-          }}
-          onMouseUp={(e) => {
-            const pt = mapPointer(e.clientX, e.clientY);
-            onSendControl({
-              t: 'mu',
-              b: e.button,
-              ...(pt ? { x: pt.x, y: pt.y } : {}),
-            });
-          }}
-          onWheel={(e) => {
-            onSendControl({
-              t: 'wh',
-              dx: Math.round(e.deltaX),
-              dy: Math.round(e.deltaY),
-            });
-          }}
-          className={`h-full w-full select-none object-contain ${
-            !isRelayTransport && session.stream
-              ? 'block'
-              : 'pointer-events-none absolute inset-0 opacity-0'
-          }`}
-        />
-
-        <canvas
-          ref={canvasRef}
-          onContextMenu={(e) => e.preventDefault()}
-          onMouseMove={(e) => {
-            const now = performance.now();
-            if (now - lastMoveRef.current < 16) return;
-            lastMoveRef.current = now;
-            const pt = mapPointer(e.clientX, e.clientY);
-            if (pt) onSendControl({ t: 'mm', x: pt.x, y: pt.y });
-          }}
-          onMouseDown={(e) => {
-            e.preventDefault();
-            stageRef.current?.focus();
-            const pt = mapPointer(e.clientX, e.clientY);
-            if (pt) {
-              onSendControl({ t: 'mm', x: pt.x, y: pt.y });
-              onSendControl({ t: 'md', b: e.button, x: pt.x, y: pt.y });
-            }
-          }}
-          onMouseUp={(e) => {
-            const pt = mapPointer(e.clientX, e.clientY);
-            onSendControl({
-              t: 'mu',
-              b: e.button,
-              ...(pt ? { x: pt.x, y: pt.y } : {}),
-            });
-          }}
-          onWheel={(e) => {
-            onSendControl({
-              t: 'wh',
-              dx: Math.round(e.deltaX),
-              dy: Math.round(e.deltaY),
-            });
-          }}
-          className={`h-full w-full select-none object-contain ${
-            isRelayTransport ? 'block' : 'hidden'
-          }`}
-        />
-
-        {(session.status !== 'connected' || Boolean(session.statusMessage)) && (
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/70">
-            <div className="rounded-xl border border-line bg-surface/95 px-4 py-3 text-center text-xs text-ink shadow-xl">
-              <div className="font-medium">
-                {session.statusMessage ||
-                  (session.status === 'authenticating'
-                    ? 'Autenticando senha pessoal...'
-                    : 'Conectando à tela remota...')}
-              </div>
-              <div className="mt-1 text-[11px] text-ink-muted">
-                Se a rede bloquear P2P direto, o modo Relay automático assume em
-                alguns segundos.
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Optional Text / Clipboard Bar */}
-      {clipDrawerOpen && (
-        <div className="flex shrink-0 items-center gap-2 border-t border-line bg-surface px-3 py-2">
-          <input
-            type="text"
-            value={clipText}
-            onChange={(e) => setClipText(e.target.value)}
-            placeholder="Digite texto com acentos ou cole aqui para enviar ao PC remoto..."
-            className="flex-1 rounded-lg border border-line bg-canvas px-3 py-1.5 text-xs text-ink placeholder:text-ink-subtle focus:border-accent focus:outline-none"
-          />
-          <button
-            type="button"
-            onClick={() => {
-              if (!clipText) return;
-              onSendControl({ t: 'txt', s: clipText });
-              setClipText('');
-              stageRef.current?.focus();
-            }}
-            className="rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-accent-fg hover:bg-accent-hover"
-          >
-            Digitar no PC
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              if (!clipText) return;
-              onSendControl({ t: 'clip-set', s: clipText });
-              setClipText('');
-              stageRef.current?.focus();
-            }}
-            className="rounded-lg border border-line bg-canvas px-3 py-1.5 text-xs font-medium text-ink-secondary hover:bg-elevated hover:text-ink"
-          >
-            Enviar p/ Ctrl+V
-          </button>
-        </div>
-      )}
     </div>
   );
 };

@@ -36,6 +36,10 @@ import {
   RemoteAccessModal,
   RemoteViewerOverlay,
 } from './components/RemoteAccessModal';
+import {
+  HostActiveSessionDock,
+  IncomingRemoteRequestModal,
+} from './components/RemoteHostPanels';
 import { TabBar } from './components/TabBar';
 import { TopBar } from './components/TopBar';
 import {
@@ -207,6 +211,7 @@ export const App: React.FC = () => {
     'install' | 'list' | null
   >(null);
   const [remoteModalOpen, setRemoteModalOpen] = useState(false);
+  const [hostSessionPanelOpen, setHostSessionPanelOpen] = useState(false);
 
   // Persistent Update Pop-up + Kinetic Reforge Animation state machine
   // (Pop-up returns automatically after snooze until the update is actually installed)
@@ -394,13 +399,44 @@ export const App: React.FC = () => {
     return nav.installUpdateAndRestart();
   }, [nav, previewUpdateState]);
 
-  // Suspend native WebContentsViews whenever the full-screen remote viewer is open
+  // Suspend native WebContentsViews whenever the full-screen remote viewer,
+  // incoming Accept/Reject modal, or Host Session Control panel is open
   useEffect(() => {
     nav.setOverlayOpen('remote-viewer', Boolean(remote.viewerSession));
     return () => {
       nav.setOverlayOpen('remote-viewer', false);
     };
   }, [nav.setOverlayOpen, remote.viewerSession]);
+
+  const hasIncomingRemoteRequest = remote.incomingRequests.length > 0;
+  useEffect(() => {
+    nav.setOverlayOpen('remote-incoming', hasIncomingRemoteRequest);
+    return () => {
+      nav.setOverlayOpen('remote-incoming', false);
+    };
+  }, [nav.setOverlayOpen, hasIncomingRemoteRequest]);
+
+  const activeHostSessions = remote.remoteState.activeSessions ?? [];
+  const showHostSessionDock =
+    hostSessionPanelOpen && activeHostSessions.length > 0;
+
+  useEffect(() => {
+    if (activeHostSessions.length === 0 && hostSessionPanelOpen) {
+      setHostSessionPanelOpen(false);
+    }
+  }, [activeHostSessions.length, hostSessionPanelOpen]);
+
+  useEffect(() => {
+    nav.setOverlayOpen('remote-host-dock', showHostSessionDock);
+    return () => {
+      nav.setOverlayOpen('remote-host-dock', false);
+    };
+  }, [nav.setOverlayOpen, showHostSessionDock]);
+
+  const totalHostUnreadChat = Object.values(remote.hostChatUnread).reduce(
+    (acc, n) => acc + n,
+    0,
+  );
 
   // Persist Inspector layout
   useEffect(() => {
@@ -1088,51 +1124,73 @@ export const App: React.FC = () => {
 
               <div className="flex shrink-0 items-center gap-3">
                 {remote.remoteState.hostEnabled && (
-                  <button
-                    type="button"
-                    onClick={
-                      remote.remoteState.activeSessionsCount > 0
-                        ? remote.kickAllIncomingSessions
-                        : openRemoteModal
-                    }
-                    className={`flex items-center gap-1.5 rounded px-1.5 py-0.5 transition ${
-                      remote.remoteState.activeSessionsCount > 0
-                        ? 'bg-warn-bg text-warn hover:opacity-90'
-                        : remote.relayStatus === 'online'
-                          ? 'text-ok hover:bg-elevated'
-                          : remote.relayStatus === 'error'
-                            ? 'text-err hover:bg-elevated'
-                            : 'text-ink-muted hover:bg-elevated'
-                    }`}
-                    title={
-                      remote.remoteState.activeSessionsCount > 0
-                        ? 'Clique para encerrar imediatamente a sessão remota ativa'
-                        : remote.relayError
-                          ? remote.relayError
-                          : 'Abrir configurações do NavEasy Remote'
-                    }
-                  >
-                    <span
-                      className={`h-1.5 w-1.5 rounded-full ${
-                        remote.remoteState.activeSessionsCount > 0
-                          ? 'bg-warn'
-                          : remote.relayStatus === 'online'
-                            ? 'bg-ok'
+                  <div className="flex items-center gap-1">
+                    {remote.remoteState.activeSessionsCount > 0 ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setHostSessionPanelOpen((prev) => !prev)
+                          }
+                          className="flex items-center gap-1.5 rounded bg-warn-bg px-1.5 py-0.5 text-warn transition hover:opacity-90"
+                          title="Abrir painel de permissões ao vivo e chat da sessão remota"
+                        >
+                          <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-warn" />
+                          <span>
+                            Remoto: {remote.remoteState.activeSessionsCount}{' '}
+                            conectado · Painel/Chat
+                          </span>
+                          {totalHostUnreadChat > 0 && (
+                            <span className="rounded-full bg-err px-1.5 text-[9px] font-bold text-white">
+                              {totalHostUnreadChat}
+                            </span>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={remote.kickAllIncomingSessions}
+                          className="rounded border border-err-border bg-err-bg px-1.5 py-0.5 text-[10px] font-semibold text-err transition hover:opacity-90"
+                          title="Encerrar imediatamente todas as sessões remotas ativas"
+                        >
+                          Encerrar
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={openRemoteModal}
+                        className={`flex items-center gap-1.5 rounded px-1.5 py-0.5 transition ${
+                          remote.relayStatus === 'online'
+                            ? 'text-ok hover:bg-elevated'
                             : remote.relayStatus === 'error'
-                              ? 'bg-err'
-                              : 'bg-ink-subtle'
-                      }`}
-                    />
-                    <span>
-                      {remote.remoteState.activeSessionsCount > 0
-                        ? `Remoto: ${remote.remoteState.activeSessionsCount} conectado · Encerrar`
-                        : remote.relayStatus === 'online'
-                          ? `Remoto Online (${remote.remoteState.formattedDeviceId})`
-                          : remote.relayStatus === 'error'
-                            ? 'Remoto: offline (clique p/ ver)'
-                            : 'Remoto: conectando...'}
-                    </span>
-                  </button>
+                              ? 'text-err hover:bg-elevated'
+                              : 'text-ink-muted hover:bg-elevated'
+                        }`}
+                        title={
+                          remote.relayError
+                            ? remote.relayError
+                            : 'Abrir configurações do NavEasy Remote'
+                        }
+                      >
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            remote.relayStatus === 'online'
+                              ? 'bg-ok'
+                              : remote.relayStatus === 'error'
+                                ? 'bg-err'
+                                : 'bg-ink-subtle'
+                          }`}
+                        />
+                        <span>
+                          {remote.relayStatus === 'online'
+                            ? `Remoto Online (${remote.remoteState.formattedDeviceId})`
+                            : remote.relayStatus === 'error'
+                              ? 'Remoto: offline (clique p/ ver)'
+                              : 'Remoto: conectando...'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
                 )}
                 {hasPendingUpdate && !showUpdateExperience && (
                   <button
@@ -1239,6 +1297,7 @@ export const App: React.FC = () => {
             onUpdateConfig={remote.updateRemoteConfig}
             onSavePeer={remote.saveRemotePeer}
             onRemovePeer={remote.removeRemotePeer}
+            onToggleFavoritePeer={remote.toggleFavoritePeer}
             onToggleLocalRelay={remote.toggleLocalRelay}
             onKickAllSessions={remote.kickAllIncomingSessions}
             onConnectToPeer={remote.connectToPeer}
@@ -1251,10 +1310,58 @@ export const App: React.FC = () => {
             onDisconnect={() => remote.disconnectViewer()}
             onSendControl={remote.sendViewerControl}
             onSendCombo={remote.sendViewerCombo}
+            onSendChat={remote.sendViewerChat}
+            onMarkChatRead={remote.markViewerChatRead}
+            onSetQuality={remote.setViewerQuality}
+            onToggleAudio={remote.toggleViewerAudio}
+            onToggleViewOnly={remote.toggleViewerViewOnly}
+            onToggleAutoClipboard={remote.toggleViewerAutoClipboard}
+            onTogglePrivacy={remote.toggleRemotePrivacy}
+            onToggleBlockHostInput={remote.toggleRemoteBlockHostInput}
+            onToggleLockOnDisconnect={remote.toggleRemoteLockOnDisconnect}
+            onSystemAction={remote.sendRemoteSystemAction}
+            onRequestSystemInfo={remote.requestRemoteSystemInfo}
+            onClearSystemInfo={remote.clearRemoteSystemInfo}
+            onSendWhiteboardStroke={remote.sendWhiteboardStroke}
+            onClearWhiteboard={remote.clearWhiteboard}
+            onRefreshFiles={(dir) => void remote.requestRemoteFiles(dir)}
+            onCreateFolder={remote.createRemoteFolder}
+            onDownloadFile={(entry) => void remote.downloadRemoteFile(entry)}
+            onUploadFiles={(files, dir) =>
+              void remote.uploadLocalFiles(files, dir)
+            }
+            onCancelTransfer={remote.cancelTransfer}
             onVideoReady={remote.markViewerVideoReady}
             registerFallbackFrameHandler={
               remote.registerViewerFallbackFrameHandler
             }
+          />
+        )}
+
+        {remote.incomingRequests[0] && (
+          <IncomingRemoteRequestModal
+            request={remote.incomingRequests[0]}
+            defaultPermissions={remote.remoteState.defaultPermissions}
+            onAccept={(sid, perms) =>
+              void remote.acceptIncomingRequest(sid, perms)
+            }
+            onReject={(sid) => remote.rejectIncomingRequest(sid)}
+          />
+        )}
+
+        {showHostSessionDock && (
+          <HostActiveSessionDock
+            sessions={activeHostSessions}
+            chats={remote.hostChats}
+            unreadMap={remote.hostChatUnread}
+            onUpdatePermissions={(sid, patch) =>
+              void remote.updateHostSessionPermissions(sid, patch)
+            }
+            onSendChat={remote.sendHostChat}
+            onMarkChatRead={remote.markHostChatRead}
+            onClearWhiteboard={(sid) => remote.clearHostWhiteboard(sid)}
+            onKickSession={remote.kickHostSession}
+            onClose={() => setHostSessionPanelOpen(false)}
           />
         )}
 

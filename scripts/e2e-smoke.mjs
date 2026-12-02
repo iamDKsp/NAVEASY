@@ -914,11 +914,24 @@ app.whenReady().then(async () => {
       const parallelStart = await window.naveasy.remoteStartParallelStream('rs-e2e-parallel', 'parallel:virtual');
       const parallelNav = await window.naveasy.remoteParallelNavigate('rs-e2e-parallel', 'parallel:virtual', { type: 'url', url: \${JSON.stringify(layoutProbeUrl1)} });
       const parallelInputOk = await window.naveasy.remoteInjectInput('rs-e2e-parallel', 'parallel:virtual', { t: 'mm', x: 0.5, y: 0.5 });
+      const remoteSysInfoRes = await window.naveasy.remoteGetSystemInfo('rs-e2e-parallel');
+      const remoteFsListRes = await window.naveasy.remoteFsList('rs-e2e-parallel');
+      await window.naveasy.remoteUpdateSessionPermissions('rs-e2e-parallel', { controlInput: false });
+      const remoteViewOnlyBlocked = await window.naveasy.remoteInjectInput('rs-e2e-parallel', 'parallel:virtual', { t: 'mm', x: 0.4, y: 0.4 });
+      await window.naveasy.remoteUpdateSessionPermissions('rs-e2e-parallel', { controlInput: true });
       await new Promise((r) => setTimeout(r, 450));
       unsubFrame();
       await window.naveasy.remoteStopParallelStream('rs-e2e-parallel');
       await window.naveasy.remoteEndSession('rs-e2e-parallel');
-      await window.naveasy.remoteUpdateConfig({ hostEnabled: false });
+
+      await window.naveasy.remoteUpdateConfig({ accessMode: 'both' });
+      const interactiveRes = await window.naveasy.remoteApproveInteractive({
+        sessionId: 'rs-e2e-inter',
+        controllerLabel: 'E2E Technician',
+        permissions: { controlInput: true, fileTransfer: true },
+      });
+      await window.naveasy.remoteEndSession('rs-e2e-inter');
+      await window.naveasy.remoteUpdateConfig({ hostEnabled: false, accessMode: 'unattended' });
 
       const localRelayStart = await window.naveasy.remoteStartLocalRelay();
       const localRelayStop = await window.naveasy.remoteStopLocalRelay();
@@ -970,6 +983,10 @@ app.whenReady().then(async () => {
           parallelNavOk: Boolean(parallelNav && parallelNav.ok),
           parallelInputOk: Boolean(parallelInputOk && parallelInputOk.ok),
           parallelFrameCount,
+          anyDeskSysInfoOk: Boolean(remoteSysInfoRes && remoteSysInfoRes.ok && remoteSysInfoRes.info && remoteSysInfoRes.info.cpuCores >= 1),
+          anyDeskFsListOk: Boolean(remoteFsListRes && remoteFsListRes.ok && Array.isArray(remoteFsListRes.roots) && remoteFsListRes.roots.length >= 1),
+          anyDeskViewOnlyBlockedOk: Boolean(remoteViewOnlyBlocked && remoteViewOnlyBlocked.ok === false),
+          anyDeskInteractiveApproveOk: Boolean(interactiveRes && interactiveRes.ok),
           localRelayStartedUrl: localRelayStart ? localRelayStart.url : null,
           localRelayStoppedOk: Boolean(localRelayStop && localRelayStop.ok),
         },
@@ -1236,8 +1253,8 @@ app.whenReady().then(async () => {
     if (!v26.hasInstallAppBtn || !v26.installedId || v26.installedCount !== 1 || !v26.hasIconDataUrl || !v26.uninstalledOk || v26.countAfterUninstall !== 0) {
       failures.push(\`v2.6 Site-as-App (WebApps) check failed: \${JSON.stringify(v26)}\`);
     }
-    if (!v26.remoteDeviceIdValid || !v26.remoteHasDefaultRelay || !v26.remoteIndependentCursorDefault || !v26.remoteIndependentCursorToggled || v26.remoteDisplaysCount < 2 || !v26.remoteHasVirtualBrowserTarget || !v26.remoteHasTabParallelTarget || v26.remoteFirstDisplayPhysW < 200 || !v26.remotePasswordConfigured || !v26.parallelAuthOk || !v26.parallelStartedOk || !v26.parallelNavOk || !v26.parallelInputOk || v26.parallelFrameCount < 1 || !v26.localRelayStartedUrl || !v26.localRelayStoppedOk) {
-      failures.push(\`v2.6/v2.7 NavEasy Remote check failed: \${JSON.stringify(v26)}\`);
+    if (!v26.remoteDeviceIdValid || !v26.remoteHasDefaultRelay || !v26.remoteIndependentCursorDefault || !v26.remoteIndependentCursorToggled || v26.remoteDisplaysCount < 2 || !v26.remoteHasVirtualBrowserTarget || !v26.remoteHasTabParallelTarget || v26.remoteFirstDisplayPhysW < 200 || !v26.remotePasswordConfigured || !v26.parallelAuthOk || !v26.parallelStartedOk || !v26.parallelNavOk || !v26.parallelInputOk || v26.parallelFrameCount < 1 || !v26.anyDeskSysInfoOk || !v26.anyDeskFsListOk || !v26.anyDeskViewOnlyBlockedOk || !v26.anyDeskInteractiveApproveOk || !v26.localRelayStartedUrl || !v26.localRelayStoppedOk) {
+      failures.push(\`v2.6/v2.7/AnyDesk NavEasy Remote check failed: \${JSON.stringify(v26)}\`);
     }
 
     // Boot, Frameless Titlebar & Instant Tab Latency checks

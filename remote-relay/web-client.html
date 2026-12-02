@@ -455,6 +455,88 @@
         padding: 7px 10px;
         font-size: 13px;
       }
+
+      /* Session Chat Drawer */
+      #chat-drawer {
+        display: none;
+        flex-direction: column;
+        height: 220px;
+        flex-shrink: 0;
+        background: var(--bg-surface);
+        border-top: 1px solid var(--border);
+      }
+
+      #chat-drawer.open {
+        display: flex;
+      }
+
+      #chat-messages {
+        flex: 1;
+        overflow-y: auto;
+        padding: 8px 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        background: var(--bg-canvas);
+      }
+
+      .chat-msg {
+        max-width: 82%;
+        padding: 6px 10px;
+        border-radius: 10px;
+        font-size: 12px;
+        line-height: 1.4;
+        word-break: break-word;
+      }
+
+      .chat-msg.me {
+        align-self: flex-end;
+        background: var(--accent);
+        color: var(--accent-fg);
+      }
+
+      .chat-msg.host {
+        align-self: flex-start;
+        background: var(--bg-surface);
+        border: 1px solid var(--border);
+        color: var(--ink);
+      }
+
+      #chat-form {
+        display: flex;
+        gap: 6px;
+        padding: 7px 10px;
+        border-top: 1px solid var(--border);
+      }
+
+      #chat-form input {
+        flex: 1;
+        padding: 6px 10px;
+        font-size: 12px;
+      }
+
+      .btn-row {
+        display: flex;
+        gap: 8px;
+        margin-top: 4px;
+      }
+
+      button.secondary {
+        width: 100%;
+        background: var(--bg-canvas);
+        color: var(--ink);
+        border: 1px solid var(--border-strong);
+        border-radius: 10px;
+        padding: 11px 12px;
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+        transition: background 140ms ease;
+      }
+
+      button.secondary:hover {
+        background: var(--bg-elevated);
+      }
     </style>
   </head>
   <body>
@@ -491,25 +573,28 @@
         </label>
 
         <label>
-          <span>Senha pessoal de acesso</span>
+          <span>Senha pessoal de acesso (vazio = pedir aprovação)</span>
           <input
             type="password"
             id="access-password"
-            placeholder="Digite sua senha pessoal"
+            placeholder="Digite sua senha ou peça aprovação"
             autocomplete="current-password"
-            required
           />
         </label>
 
-        <button type="submit" class="primary" id="connect-btn">
-          Conectar ao PC
-        </button>
+        <div class="btn-row">
+          <button type="submit" class="primary" id="connect-btn" style="margin-top: 0;">
+            Conectar ao PC
+          </button>
+          <button type="button" class="secondary" id="interactive-btn">
+            Pedir Aprovação
+          </button>
+        </div>
 
         <div id="status-box" class="status-box"></div>
 
         <p class="hint">
-          Acesso direto sem aprovação na tela · Vídeo e comandos criptografados
-          ponta a ponta.
+          Acesso direto por senha ou aprovação na tela · Vídeo e comandos criptografados ponta a ponta.
         </p>
       </form>
     </main>
@@ -528,11 +613,20 @@
         </div>
 
         <div class="toolbar-group">
+          <select id="quality-select" class="tb-select" title="Qualidade do vídeo">
+            <option value="auto" selected>Auto</option>
+            <option value="best">HD+</option>
+            <option value="speed">Rápido</option>
+          </select>
+          <button type="button" class="tb-btn" data-key-combo="ctrl+shift+esc" title="Gerenciador de Tarefas">TaskMgr</button>
+          <button type="button" class="tb-btn" data-key-combo="win+l" title="Bloquear PC remoto">Win+L</button>
           <button type="button" class="tb-btn" data-key-combo="win">Win</button>
-          <button type="button" class="tb-btn" data-key-combo="ctrl+c">Ctrl+C</button>
-          <button type="button" class="tb-btn" data-key-combo="ctrl+v">Ctrl+V</button>
           <button type="button" class="tb-btn" data-key-combo="alt+tab">Alt+Tab</button>
-          <button type="button" class="tb-btn" id="btn-text-drawer">Digitar / Colar</button>
+          <button type="button" class="tb-btn" id="btn-privacy" title="Modo Privacidade (Tela Preta no PC remoto)">Privacidade</button>
+          <button type="button" class="tb-btn" id="btn-audio" title="Ativar / silenciar áudio do PC remoto">Som: Off</button>
+          <button type="button" class="tb-btn" id="btn-screenshot" title="Capturar screenshot PNG">Foto</button>
+          <button type="button" class="tb-btn" id="btn-chat-drawer">Chat</button>
+          <button type="button" class="tb-btn" id="btn-text-drawer">Texto</button>
           <button type="button" class="tb-btn" id="btn-fullscreen">Tela cheia</button>
           <button type="button" class="tb-btn danger" id="btn-disconnect">Encerrar</button>
         </div>
@@ -566,6 +660,14 @@
         <button type="button" class="tb-btn" id="btn-send-text">Digitar no PC</button>
         <button type="button" class="tb-btn" id="btn-push-clip">Enviar p/ Ctrl+V</button>
       </div>
+
+      <div id="chat-drawer">
+        <div id="chat-messages"></div>
+        <form id="chat-form">
+          <input type="text" id="chat-input" placeholder="Digite uma mensagem para o computador remoto..." />
+          <button type="submit" class="tb-btn active">Enviar</button>
+        </form>
+      </div>
     </section>
 
     <script>
@@ -576,9 +678,19 @@
         const deviceIdInput = document.getElementById('device-id');
         const passwordInput = document.getElementById('access-password');
         const connectBtn = document.getElementById('connect-btn');
+        const interactiveBtn = document.getElementById('interactive-btn');
         const statusBox = document.getElementById('status-box');
         const hostTitleEl = document.getElementById('host-title');
         const displaySelect = document.getElementById('display-select');
+        const qualitySelect = document.getElementById('quality-select');
+        const btnPrivacy = document.getElementById('btn-privacy');
+        const btnAudio = document.getElementById('btn-audio');
+        const btnScreenshot = document.getElementById('btn-screenshot');
+        const btnChatDrawer = document.getElementById('btn-chat-drawer');
+        const chatDrawer = document.getElementById('chat-drawer');
+        const chatMessages = document.getElementById('chat-messages');
+        const chatForm = document.getElementById('chat-form');
+        const chatInput = document.getElementById('chat-input');
         const btnRefreshDisplays = document.getElementById('btn-refresh-displays');
         const btnCursorMode = document.getElementById('btn-cursor-mode');
         const parallelBar = document.getElementById('parallel-bar');
@@ -594,6 +706,9 @@
         const remoteTextInput = document.getElementById('remote-text-input');
         let currentSourceId = '';
         let independentCursor = true;
+        let privacyActive = false;
+        let audioOn = false;
+        let unreadChat = 0;
         let transportMode = 'webrtc'; // 'webrtc' | 'relay'
         let hasFirstFrame = false;
         let canvasDecoding = false;
@@ -797,6 +912,26 @@
             syncModeUi();
           } else if (data.type === 'parallel-meta' && typeof data.url === 'string') {
             parallelUrlInput.value = data.url;
+          } else if (data.type === 'security-state') {
+            if (typeof data.privacyActive === 'boolean') {
+              privacyActive = data.privacyActive;
+              btnPrivacy.classList.toggle('active', privacyActive);
+            }
+          } else if (data.type === 'clip-sync' && typeof data.text === 'string') {
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              navigator.clipboard.writeText(data.text).catch(() => {});
+            }
+          } else if (data.type === 'chat' && typeof data.text === 'string') {
+            const div = document.createElement('div');
+            div.className = 'chat-msg host';
+            div.textContent = (data.senderName ? data.senderName + ': ' : '') + data.text;
+            chatMessages.appendChild(div);
+            chatMessages.scrollTop = chatMessages.scrollHeight;
+            if (!chatDrawer.classList.contains('open')) {
+              unreadChat += 1;
+              btnChatDrawer.textContent = 'Chat (' + unreadChat + ')';
+              btnChatDrawer.classList.add('active');
+            }
           }
         }
 
@@ -816,7 +951,19 @@
           setStageOverlay(false);
           videoEl.srcObject = null;
           connectBtn.disabled = false;
+          interactiveBtn.disabled = false;
           connectBtn.textContent = 'Conectar ao PC';
+          privacyActive = false;
+          audioOn = false;
+          unreadChat = 0;
+          videoEl.muted = true;
+          btnAudio.textContent = 'Som: Off';
+          btnAudio.classList.remove('active');
+          btnPrivacy.classList.remove('active');
+          btnChatDrawer.textContent = 'Chat';
+          btnChatDrawer.classList.remove('active');
+          chatDrawer.classList.remove('open');
+          chatMessages.innerHTML = '';
           if (returnToLogin) {
             sessionView.classList.remove('active');
             loginView.style.display = 'flex';
@@ -914,10 +1061,11 @@
         videoEl.addEventListener('playing', onVideoReadyCheck);
         videoEl.addEventListener('resize', onVideoReadyCheck);
 
-        async function startConnection(deviceId, password) {
+        async function startConnection(deviceId, password, requestInteractive = false) {
           cleanupSession(false);
           connectBtn.disabled = true;
-          connectBtn.textContent = 'Conectando...';
+          interactiveBtn.disabled = true;
+          connectBtn.textContent = requestInteractive ? 'Aguardando...' : 'Conectando...';
           setStatus('info', 'Conectando ao servidor de sinalização...');
 
           let iceServers = [
@@ -981,6 +1129,21 @@
             if (msg.type === 'auth-challenge') {
               activeSessionId = msg.sessionId;
               hostTitleEl.textContent = msg.hostName || deviceId;
+              const wantInteractive = requestInteractive || !password;
+              if (wantInteractive || msg.allowPassword === false) {
+                if (!msg.allowInteractive) {
+                  cleanupSession(true, 'Este computador exige senha pessoal (aprovação na tela desativada).');
+                  return;
+                }
+                setStatus('info', 'Aguardando aprovação na tela de ' + (msg.hostName || deviceId) + '...');
+                currentWs.send(JSON.stringify({
+                  type: 'auth-response',
+                  sessionId: activeSessionId,
+                  mode: 'interactive',
+                  controllerLabel: 'Navegador Web',
+                }));
+                return;
+              }
               setStatus('info', 'Verificando senha pessoal...');
               try {
                 const proof = await computeChallengeProof(
@@ -993,6 +1156,7 @@
                   type: 'auth-response',
                   sessionId: activeSessionId,
                   proof,
+                  controllerLabel: 'Navegador Web',
                 }));
               } catch (err) {
                 cleanupSession(true, 'Falha na autenticação criptográfica.');
@@ -1225,11 +1389,16 @@
             setStatus('error', 'Informe um ID de computador válido.');
             return;
           }
-          if (!pwd) {
-            setStatus('error', 'Informe a senha pessoal.');
+          startConnection(cleanId, pwd, !pwd);
+        });
+
+        interactiveBtn.addEventListener('click', () => {
+          const cleanId = normalizeId(deviceIdInput.value);
+          if (cleanId.length < 6) {
+            setStatus('error', 'Informe um ID de computador válido.');
             return;
           }
-          startConnection(cleanId, pwd);
+          startConnection(cleanId, '', true);
         });
 
         // Mouse & Touch Control on both Video (WebRTC) and Canvas (WSS Relay Fallback)
@@ -1359,8 +1528,68 @@
         });
 
         document.getElementById('btn-text-drawer').addEventListener('click', () => {
+          chatDrawer.classList.remove('open');
           textDrawer.classList.toggle('open');
           if (textDrawer.classList.contains('open')) remoteTextInput.focus();
+        });
+
+        qualitySelect.addEventListener('change', () => {
+          sendControl({ t: 'quality', preset: qualitySelect.value });
+          stageEl.focus();
+        });
+
+        btnPrivacy.addEventListener('click', () => {
+          sendControl({ t: 'privacy', enabled: !privacyActive });
+          stageEl.focus();
+        });
+
+        btnAudio.addEventListener('click', () => {
+          audioOn = !audioOn;
+          videoEl.muted = !audioOn;
+          btnAudio.textContent = audioOn ? 'Som: On' : 'Som: Off';
+          btnAudio.classList.toggle('active', audioOn);
+          stageEl.focus();
+        });
+
+        btnScreenshot.addEventListener('click', () => {
+          const src = transportMode === 'relay' ? canvasEl : videoEl;
+          const w = transportMode === 'relay' ? canvasEl.width : videoEl.videoWidth;
+          const h = transportMode === 'relay' ? canvasEl.height : videoEl.videoHeight;
+          if (!w || !h) return;
+          const c = document.createElement('canvas');
+          c.width = w;
+          c.height = h;
+          const ctx = c.getContext('2d');
+          if (!ctx) return;
+          ctx.drawImage(src, 0, 0, w, h);
+          const a = document.createElement('a');
+          a.href = c.toDataURL('image/png');
+          a.download = 'naveasy-remote-' + Date.now() + '.png';
+          a.click();
+        });
+
+        btnChatDrawer.addEventListener('click', () => {
+          textDrawer.classList.remove('open');
+          chatDrawer.classList.toggle('open');
+          if (chatDrawer.classList.contains('open')) {
+            unreadChat = 0;
+            btnChatDrawer.textContent = 'Chat';
+            btnChatDrawer.classList.remove('active');
+            chatInput.focus();
+          }
+        });
+
+        chatForm.addEventListener('submit', (e) => {
+          e.preventDefault();
+          const txt = chatInput.value.trim();
+          if (!txt) return;
+          const div = document.createElement('div');
+          div.className = 'chat-msg me';
+          div.textContent = txt;
+          chatMessages.appendChild(div);
+          chatMessages.scrollTop = chatMessages.scrollHeight;
+          sendControl({ t: 'chat', text: txt, senderName: 'Web', ts: Date.now() });
+          chatInput.value = '';
         });
 
         document.getElementById('btn-send-text').addEventListener('click', () => {
