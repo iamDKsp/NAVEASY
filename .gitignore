@@ -3,6 +3,8 @@ remote-relay/node_modules/
 out/
 dist/
 release/
+installer/.cache/
+installer/out/
 coverage/
 .vite/
 .env

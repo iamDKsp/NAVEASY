@@ -120,6 +120,9 @@ npm run pack
 
 # Gerar instalador/pacote de distribuição final em release/ (local, sem publicar)
 npm run dist
+
+# Compilar o instalador online customizado Teltech (release/NavEasy-Setup.exe, ~1 MB)
+npm run build:installer
 ```
 
 ---
@@ -128,7 +131,8 @@ npm run dist
 
 O NavEasy utiliza **`electron-updater` + GitHub Releases** (`iamDKsp/NAVEASY`) com workflow automatizado em `.github/workflows/release.yml`:
 
-- **Instalação inicial (equipe):** baixe e execute `NavEasy-<versão>-win-x64.exe` na aba **Releases** do GitHub.
+- **Instalação inicial (equipe — recomendado):** baixe e execute **`NavEasy-Setup.exe`** (~1 MB, visual frameless Teltech WebView2) na aba **Releases** do GitHub. Ele consulta automaticamente a última release, valida o hash `SHA-512` em `latest.yml` e executa a instalação silenciosa do pacote oficial.
+- **Instalador offline / auto-update:** `NavEasy-<versão>-win-x64.exe`, `.blockmap` e `latest.yml` continuam publicados em cada release para instalação offline e atualizações diferenciais automáticas via `electron-updater`.
 - **Auto-update automático:** o app instalado verifica atualizações silenciosamente ao abrir e a cada 4 horas (ou sob demanda no menu **N → Verificar atualizações**), baixa apenas o delta via `.blockmap`, valida o `SHA-512` do `latest.yml` e oferece o botão **Reiniciar e atualizar** (ou aplica automaticamente ao fechar).
 - **Como publicar uma nova versão:**
 

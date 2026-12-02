@@ -15,7 +15,8 @@
     "test:e2e": "node scripts/e2e-smoke.mjs",
     "pack": "electron-vite build && electron-builder --dir --publish never",
     "dist": "electron-vite build && electron-builder --publish never",
-    "dist:publish": "electron-vite build && electron-builder --win --publish always"
+    "dist:publish": "electron-vite build && electron-builder --win --publish always",
+    "build:installer": "powershell -NoProfile -ExecutionPolicy Bypass -File installer/build.ps1"
   },
   "dependencies": {
     "electron-updater": "^6.8.11"

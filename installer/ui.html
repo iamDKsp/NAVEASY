@@ -1,0 +1,1408 @@
+<!doctype html>
+<html lang="pt-BR" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>NavEasy Setup — by Teltech</title>
+    <style>
+      /*__OFFLINE_FONTS__*/
+
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+
+      :root,
+      html[data-theme="dark"] {
+        --bg: #050505;
+        --panel: #0b0b0e;
+        --surface: #111115;
+        --elevated: #1a1a20;
+        --border: rgba(255, 255, 255, 0.1);
+        --border-strong: rgba(255, 255, 255, 0.22);
+        --ink: #ffffff;
+        --ink-2: #d4d4d8;
+        --muted: #8a8a93;
+        --subtle: #5c5c64;
+        --accent: #ffffff;
+        --accent-hover: #e4e4e7;
+        --accent-fg: #050505;
+        --accent-soft: rgba(255, 255, 255, 0.08);
+        --ok: #10b981;
+        --ok-text: #34d399;
+        --ok-bg: rgba(16, 185, 129, 0.12);
+        --ok-border: rgba(16, 185, 129, 0.3);
+        --err: #ff6b6b;
+        --err-bg: rgba(255, 77, 77, 0.12);
+        --err-border: rgba(255, 77, 77, 0.32);
+        --bar-glow: 0 0 14px rgba(255, 255, 255, 0.45);
+      }
+
+      html[data-theme="light"] {
+        --bg: #f6f6f9;
+        --panel: #ffffff;
+        --surface: #f1f1f5;
+        --elevated: #e7e7ec;
+        --border: rgba(9, 9, 14, 0.12);
+        --border-strong: rgba(9, 9, 14, 0.24);
+        --ink: #09090c;
+        --ink-2: #27272a;
+        --muted: #52525b;
+        --subtle: #71717a;
+        --accent: #09090c;
+        --accent-hover: #27272a;
+        --accent-fg: #ffffff;
+        --accent-soft: rgba(9, 9, 12, 0.06);
+        --ok: #059669;
+        --ok-text: #059669;
+        --ok-bg: rgba(16, 185, 129, 0.1);
+        --ok-border: rgba(16, 185, 129, 0.28);
+        --err: #dc2626;
+        --err-bg: rgba(220, 38, 38, 0.08);
+        --err-border: rgba(220, 38, 38, 0.26);
+        --bar-glow: none;
+      }
+
+      html,
+      body {
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: var(--bg);
+        color: var(--ink);
+        font-family:
+          'Inter',
+          -apple-system,
+          BlinkMacSystemFont,
+          'Segoe UI',
+          Roboto,
+          sans-serif;
+        -webkit-font-smoothing: antialiased;
+        user-select: none;
+        -webkit-user-select: none;
+      }
+
+      .hud-font {
+        font-family:
+          'JetBrains Mono',
+          'Cascadia Code',
+          ui-monospace,
+          SFMono-Regular,
+          Consolas,
+          monospace;
+      }
+
+      .brand-font {
+        font-family:
+          'Montserrat',
+          'Segoe UI',
+          system-ui,
+          -apple-system,
+          sans-serif;
+      }
+
+      .shell {
+        width: 100%;
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+        background: var(--bg);
+        border: 1px solid var(--border);
+        overflow: hidden;
+      }
+
+      /* Custom Frameless Titlebar */
+      .titlebar {
+        height: 38px;
+        flex-shrink: 0;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding-left: 16px;
+        border-bottom: 1px solid var(--border);
+        background: var(--bg);
+        cursor: default;
+      }
+
+      .titlebar-left {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 10px;
+        letter-spacing: 0.16em;
+        text-transform: uppercase;
+        color: var(--muted);
+        flex: 1;
+        height: 100%;
+      }
+
+      .dot-ok {
+        width: 6px;
+        height: 6px;
+        border-radius: 999px;
+        background: var(--ok);
+        flex-shrink: 0;
+      }
+
+      .titlebar-right {
+        display: flex;
+        align-items: center;
+        height: 100%;
+      }
+
+      .tb-badge {
+        margin-right: 8px;
+        padding: 2px 7px;
+        border-radius: 5px;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        color: var(--muted);
+        font-size: 9px;
+        letter-spacing: 0.12em;
+        text-transform: uppercase;
+      }
+
+      .tb-ctrl {
+        width: 38px;
+        height: 100%;
+        border: none;
+        background: transparent;
+        color: var(--muted);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        transition: background-color 120ms ease, color 120ms ease;
+      }
+
+      .tb-ctrl:hover {
+        background: var(--elevated);
+        color: var(--ink);
+      }
+
+      .tb-ctrl.close:hover {
+        background: #dc2626;
+        color: #ffffff;
+      }
+
+      /* Split Workspace */
+      .workspace {
+        flex: 1;
+        min-height: 0;
+        display: flex;
+      }
+
+      /* Left Teltech Monolith */
+      .monolith {
+        position: relative;
+        width: 248px;
+        flex-shrink: 0;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        padding: 22px 20px;
+        border-right: 1px solid var(--border);
+        background: var(--bg);
+        overflow: hidden;
+      }
+
+      .bg-canvas {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        pointer-events: none;
+      }
+
+      .monolith-top,
+      .stepper,
+      .monolith-foot {
+        position: relative;
+        z-index: 2;
+      }
+
+      .emblem-box {
+        width: 48px;
+        height: 48px;
+        border-radius: 12px;
+        background: var(--surface);
+        border: 1px solid var(--border-strong);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        margin-bottom: 12px;
+      }
+
+      .emblem-svg {
+        transition: transform 200ms ease, filter 200ms ease;
+      }
+
+      .emblem-svg.is-pulsing {
+        animation: emblem-breathe 1.6s ease-in-out infinite;
+      }
+
+      @keyframes emblem-breathe {
+        0%,
+        100% {
+          transform: scale(1);
+        }
+        50% {
+          transform: scale(1.06);
+        }
+      }
+
+      .brand-name {
+        font-size: 21px;
+        font-weight: 800;
+        letter-spacing: -0.03em;
+        line-height: 1.05;
+        color: var(--ink);
+      }
+
+      .brand-by {
+        margin-top: 5px;
+        font-size: 9.5px;
+        font-weight: 600;
+        letter-spacing: 0.22em;
+        text-transform: uppercase;
+        color: var(--muted);
+      }
+
+      .stepper {
+        display: flex;
+        flex-direction: column;
+        gap: 11px;
+        margin: auto 0;
+        padding: 12px 0;
+      }
+
+      .step-row {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+
+      .step-num {
+        width: 21px;
+        height: 21px;
+        border-radius: 6px;
+        border: 1px solid var(--border-strong);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 9px;
+        font-weight: 700;
+        color: var(--subtle);
+        flex-shrink: 0;
+        transition: all 160ms ease;
+      }
+
+      .step-row.is-current .step-num {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: var(--accent-fg);
+      }
+
+      .step-row.is-done .step-num {
+        background: var(--ok);
+        border-color: var(--ok);
+        color: #050505;
+      }
+
+      .step-label {
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--subtle);
+        transition: color 160ms ease;
+      }
+
+      .step-row.is-current .step-label {
+        color: var(--ink);
+        font-weight: 600;
+      }
+
+      .step-row.is-done .step-label {
+        color: var(--ink-2);
+      }
+
+      .monolith-foot {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 9px;
+        letter-spacing: 0.12em;
+        text-transform: uppercase;
+        color: var(--subtle);
+      }
+
+      /* Right Content Panel */
+      .panel {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        padding: 24px 26px 20px;
+        background: var(--panel);
+      }
+
+      .panel-body {
+        flex: 1;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+      }
+
+      .step-pane {
+        animation: pane-in 240ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+      }
+
+      @keyframes pane-in {
+        from {
+          opacity: 0;
+          transform: translateY(7px);
+        }
+        to {
+          opacity: 1;
+          transform: translateY(0);
+        }
+      }
+
+      .panel-footer {
+        padding-top: 14px;
+        margin-top: 12px;
+        border-top: 1px solid var(--border);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
+
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        padding: 4px 10px;
+        border-radius: 999px;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        color: var(--muted);
+        font-size: 9.5px;
+        font-weight: 600;
+        letter-spacing: 0.14em;
+        text-transform: uppercase;
+        margin-bottom: 14px;
+      }
+
+      .pill.ok {
+        background: var(--ok-bg);
+        border-color: var(--ok-border);
+        color: var(--ok-text);
+      }
+
+      .pill.err {
+        background: var(--err-bg);
+        border-color: var(--err-border);
+        color: var(--err);
+      }
+
+      .heading-lg {
+        font-size: 24px;
+        font-weight: 800;
+        letter-spacing: -0.03em;
+        line-height: 1.12;
+        color: var(--ink);
+      }
+
+      .heading-md {
+        font-size: 18px;
+        font-weight: 800;
+        letter-spacing: -0.025em;
+        line-height: 1.18;
+        color: var(--ink);
+      }
+
+      .eyebrow {
+        font-size: 9.5px;
+        font-weight: 600;
+        letter-spacing: 0.16em;
+        text-transform: uppercase;
+        color: var(--subtle);
+        margin-bottom: 4px;
+      }
+
+      .lead {
+        margin-top: 8px;
+        font-size: 12.5px;
+        line-height: 1.55;
+        color: var(--muted);
+      }
+
+      .lead strong {
+        color: var(--ink-2);
+        font-weight: 600;
+      }
+
+      /* Spec Grid */
+      .spec-grid {
+        margin-top: 18px;
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 8px;
+      }
+
+      .spec-card {
+        border-radius: 12px;
+        padding: 10px 11px;
+        background: var(--surface);
+        border: 1px solid var(--border);
+      }
+
+      .spec-label {
+        font-size: 9px;
+        letter-spacing: 0.12em;
+        text-transform: uppercase;
+        color: var(--subtle);
+      }
+
+      .spec-val {
+        margin-top: 3px;
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--ink);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .spec-val.ok {
+        color: var(--ok-text);
+      }
+
+      /* Folder Input */
+      .field-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 11px;
+        color: var(--muted);
+        margin-top: 14px;
+        margin-bottom: 6px;
+      }
+
+      .path-row {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+      }
+
+      .path-box {
+        flex: 1;
+        min-width: 0;
+        padding: 8px 11px;
+        border-radius: 10px;
+        background: var(--bg);
+        border: 1px solid var(--border);
+        color: var(--ink-2);
+        font-size: 11px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      /* Switches */
+      .switch-list {
+        margin-top: 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+      }
+
+      .switch-card {
+        width: 100%;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 8px 12px;
+        border-radius: 11px;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        text-align: left;
+        cursor: pointer;
+        transition: border-color 140ms ease, background-color 140ms ease;
+      }
+
+      .switch-card:hover {
+        border-color: var(--border-strong);
+      }
+
+      .switch-title {
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--ink);
+      }
+
+      .switch-desc {
+        margin-top: 1px;
+        font-size: 10.5px;
+        color: var(--muted);
+      }
+
+      .switch-track {
+        width: 30px;
+        height: 17px;
+        border-radius: 999px;
+        padding: 2px;
+        display: flex;
+        align-items: center;
+        flex-shrink: 0;
+        background: var(--border-strong);
+        transition: background-color 150ms ease;
+      }
+
+      .switch-track.on {
+        background: var(--accent);
+      }
+
+      .switch-knob {
+        width: 13px;
+        height: 13px;
+        border-radius: 999px;
+        background: #ffffff;
+        transition: transform 150ms ease, background-color 150ms ease;
+      }
+
+      .switch-track.on .switch-knob {
+        transform: translateX(13px);
+        background: var(--accent-fg);
+      }
+
+      /* Installing Progress */
+      .prog-head {
+        display: flex;
+        align-items: flex-end;
+        justify-content: space-between;
+        gap: 12px;
+      }
+
+      .prog-pct {
+        font-size: 26px;
+        font-weight: 700;
+        line-height: 1;
+        font-variant-numeric: tabular-nums;
+        color: var(--ink);
+      }
+
+      .prog-sub {
+        margin-top: 6px;
+        font-size: 11px;
+        color: var(--muted);
+        font-variant-numeric: tabular-nums;
+      }
+
+      .prog-track {
+        margin-top: 14px;
+        width: 100%;
+        height: 8px;
+        border-radius: 999px;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        overflow: hidden;
+      }
+
+      .prog-fill {
+        height: 100%;
+        width: 0%;
+        border-radius: 999px;
+        background: var(--accent);
+        box-shadow: var(--bar-glow);
+        transition: width 160ms ease;
+      }
+
+      .log-box {
+        margin-top: 14px;
+        height: 92px;
+        border-radius: 11px;
+        padding: 10px 12px;
+        background: var(--bg);
+        border: 1px solid var(--border);
+        color: var(--muted);
+        font-size: 10px;
+        line-height: 1.55;
+        overflow: hidden;
+        display: flex;
+        flex-direction: column;
+        justify-content: flex-end;
+        gap: 2px;
+      }
+
+      .log-line {
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      /* Summary & Error Cards */
+      .summary-card {
+        margin-top: 16px;
+        border-radius: 12px;
+        padding: 12px 14px;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+        font-size: 12px;
+      }
+
+      .summary-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+
+      .summary-k {
+        color: var(--muted);
+      }
+
+      .summary-v {
+        color: var(--ink);
+        font-weight: 600;
+        text-align: right;
+        max-width: 240px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .summary-v.ok {
+        color: var(--ok-text);
+      }
+
+      .error-detail {
+        margin-top: 14px;
+        border-radius: 11px;
+        padding: 11px 13px;
+        background: var(--err-bg);
+        border: 1px solid var(--err-border);
+        color: var(--err);
+        font-size: 11px;
+        line-height: 1.5;
+        word-break: break-word;
+      }
+
+      /* Buttons */
+      .btn {
+        border-radius: 11px;
+        padding: 9px 16px;
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+        border: 1px solid transparent;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        transition:
+          background-color 140ms ease,
+          border-color 140ms ease,
+          color 140ms ease,
+          transform 90ms ease,
+          opacity 140ms ease;
+      }
+
+      .btn:active {
+        transform: scale(0.98);
+      }
+
+      .btn:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+        transform: none;
+      }
+
+      .btn-primary {
+        background: var(--accent);
+        color: var(--accent-fg);
+        font-weight: 700;
+      }
+
+      .btn-primary:hover:not(:disabled) {
+        background: var(--accent-hover);
+      }
+
+      .btn-ghost {
+        background: transparent;
+        color: var(--ink-2);
+        border-color: var(--border);
+      }
+
+      .btn-ghost:hover:not(:disabled) {
+        background: var(--accent-soft);
+        border-color: var(--border-strong);
+        color: var(--ink);
+      }
+
+      .foot-path {
+        font-size: 10px;
+        color: var(--subtle);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        max-width: 290px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="shell">
+      <!-- Frameless Titlebar -->
+      <header class="titlebar">
+        <div id="drag-handle" class="titlebar-left hud-font">
+          <span class="dot-ok"></span>
+          <span id="tb-title">&gt;_ NAVEASY_SETUP // BY TELTECH</span>
+        </div>
+        <div class="titlebar-right">
+          <span id="tb-version" class="tb-badge hud-font">ONLINE · X64</span>
+          <button
+            id="btn-theme"
+            type="button"
+            class="tb-ctrl"
+            title="Alternar tema (Teltech Obsidiana / Alabastro)"
+            aria-label="Alternar tema"
+          >
+            ☀
+          </button>
+          <button
+            id="btn-min"
+            type="button"
+            class="tb-ctrl"
+            title="Minimizar"
+            aria-label="Minimizar"
+          >
+            ─
+          </button>
+          <button
+            id="btn-close"
+            type="button"
+            class="tb-ctrl close"
+            title="Fechar"
+            aria-label="Fechar"
+          >
+            ×
+          </button>
+        </div>
+      </header>
+
+      <!-- Main Split Workspace -->
+      <main class="workspace">
+        <!-- Left Brand Monolith -->
+        <aside class="monolith">
+          <canvas id="bg-canvas" class="bg-canvas" aria-hidden="true"></canvas>
+
+          <div class="monolith-top">
+            <div class="emblem-box" aria-hidden="true">
+              <svg
+                id="emblem-svg"
+                class="emblem-svg"
+                viewBox="0 0 200 240"
+                width="26"
+                height="31"
+                fill="none"
+                xmlns="http://www.w3.org/2000/svg"
+              >
+                <path
+                  id="emblem-b1"
+                  d="M 12.0 10.0 L 188.8 10.4 L 165.2 36.0 L 154.0 40.4 L 137.6 48.8 L 126.0 56.4 L 113.6 66.4 L 100.0 79.6 L 91.2 89.6 L 79.2 106.4 L 73.6 116.4 L 72.8 116.4 L 49.2 97.6 L 58.8 82.4 L 70.8 67.2 L 83.6 54.0 L 102.4 38.8 L 38.4 38.4 L 14.4 14.0 L 11.2 10.4 Z"
+                  fill="#ffffff"
+                />
+                <path
+                  id="emblem-b2"
+                  d="M 157.6 56.8 L 174.0 78.0 L 161.6 85.2 L 148.4 94.4 L 128.8 112.0 L 120.0 122.4 L 111.6 134.4 L 98.0 159.2 L 98.4 160.4 L 105.2 154.8 L 121.2 145.2 L 131.2 140.8 L 144.4 136.4 L 138.8 164.4 L 117.6 175.6 L 98.0 190.4 L 81.6 206.8 L 63.6 230.0 L 64.4 199.2 L 68.0 175.6 L 75.2 150.8 L 85.6 127.2 L 93.6 113.6 L 99.6 105.2 L 110.4 92.4 L 119.2 83.6 L 131.2 73.2 L 140.0 66.8 Z"
+                  fill="#ffffff"
+                />
+              </svg>
+            </div>
+            <div class="brand-name brand-font">NavEasy</div>
+            <div class="brand-by hud-font">BY TELTECH</div>
+          </div>
+
+          <div id="stepper" class="stepper"></div>
+
+          <div class="monolith-foot hud-font">
+            <span class="dot-ok"></span>
+            <span>SHA-512 · AUTO-UPDATE</span>
+          </div>
+        </aside>
+
+        <!-- Right Interactive Flow Panel -->
+        <section class="panel">
+          <div id="panel-body" class="panel-body"></div>
+          <div id="panel-footer" class="panel-footer"></div>
+        </section>
+      </main>
+    </div>
+
+    <script>
+      (() => {
+        const bgCanvas = document.getElementById('bg-canvas');
+        const ctx = bgCanvas.getContext('2d');
+        const emblemSvg = document.getElementById('emblem-svg');
+        const emblemB1 = document.getElementById('emblem-b1');
+        const emblemB2 = document.getElementById('emblem-b2');
+        const tbVersion = document.getElementById('tb-version');
+        const btnTheme = document.getElementById('btn-theme');
+        const btnMin = document.getElementById('btn-min');
+        const btnClose = document.getElementById('btn-close');
+        const dragHandle = document.getElementById('drag-handle');
+        const stepperEl = document.getElementById('stepper');
+        const bodyEl = document.getElementById('panel-body');
+        const footerEl = document.getElementById('panel-footer');
+
+        const state = {
+          step: 'welcome', // welcome | options | installing | done | error
+          theme: 'dark',
+          releaseLoading: true,
+          releaseError: null,
+          version: '',
+          packageSizeText: 'Calculando...',
+          installDir: '',
+          freeSpaceText: '—',
+          desktopShortcut: true,
+          startMenuShortcut: true,
+          launchAfter: true,
+          progress: 0,
+          stageTitle: 'Preparando instalação...',
+          stageDetail: 'Conectando ao GitHub Releases...',
+          logs: [],
+          errorMessage: '',
+          installedExePath: '',
+        };
+
+        let burstAlpha = 0;
+
+        function postHost(payload) {
+          try {
+            if (window.chrome && window.chrome.webview) {
+              window.chrome.webview.postMessage(JSON.stringify(payload));
+            }
+          } catch {
+            // Ignore in non-host preview
+          }
+        }
+
+        function escHtml(str) {
+          return String(str || '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;');
+        }
+
+        // Disable context menu & browser zoom shortcuts
+        window.addEventListener('contextmenu', (e) => e.preventDefault());
+        window.addEventListener('keydown', (e) => {
+          if (e.key === 'F5' || ((e.ctrlKey || e.metaKey) && ['r', 'p', 'f', '+', '-', '='].includes(e.key.toLowerCase()))) {
+            e.preventDefault();
+          }
+        });
+
+        // Native frameless drag
+        dragHandle.addEventListener('mousedown', (e) => {
+          if (e.button === 0) {
+            postHost({ type: 'drag' });
+          }
+        });
+
+        btnMin.addEventListener('click', () => postHost({ type: 'minimize' }));
+        btnClose.addEventListener('click', () => postHost({ type: 'close' }));
+
+        btnTheme.addEventListener('click', () => {
+          state.theme = state.theme === 'dark' ? 'light' : 'dark';
+          applyTheme();
+        });
+
+        function applyTheme() {
+          document.documentElement.dataset.theme = state.theme;
+          const isDark = state.theme === 'dark';
+          const fill = isDark ? '#ffffff' : '#09090c';
+          emblemB1.setAttribute('fill', fill);
+          emblemB2.setAttribute('fill', fill);
+          btnTheme.textContent = isDark ? '☀' : '☾';
+          postHost({ type: 'themeChanged', theme: state.theme });
+        }
+
+        // 60fps Left Monolith Particle Canvas
+        const particles = Array.from({ length: 34 }, () => ({
+          x: Math.random(),
+          y: Math.random(),
+          vx: (Math.random() - 0.5) * 0.00042,
+          vy: -0.00024 - Math.random() * 0.00046,
+          r: 0.7 + Math.random() * 1.15,
+          a: 0.16 + Math.random() * 0.42,
+        }));
+
+        function resizeCanvas() {
+          const rect = bgCanvas.getBoundingClientRect();
+          const dpr = Math.min(window.devicePixelRatio || 1, 2);
+          bgCanvas.width = Math.max(1, Math.round((rect.width || 248) * dpr));
+          bgCanvas.height = Math.max(1, Math.round((rect.height || 400) * dpr));
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        }
+
+        function drawCanvas() {
+          const rect = bgCanvas.getBoundingClientRect();
+          const W = rect.width || 248;
+          const H = rect.height || 400;
+          const isDark = state.theme === 'dark';
+          const rgb = isDark ? '255,255,255' : '12,12,18';
+
+          ctx.clearRect(0, 0, W, H);
+
+          const halo = ctx.createRadialGradient(46, 46, 6, 80, 95, 220);
+          halo.addColorStop(
+            0,
+            isDark ? 'rgba(255,255,255,0.08)' : 'rgba(12,12,18,0.045)',
+          );
+          halo.addColorStop(1, 'rgba(0,0,0,0)');
+          ctx.fillStyle = halo;
+          ctx.fillRect(0, 0, W, H);
+
+          ctx.strokeStyle = `rgba(${rgb}, 0.045)`;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          for (let x = 28; x < W; x += 32) {
+            ctx.moveTo(x + 0.5, 0);
+            ctx.lineTo(x + 0.5, H);
+          }
+          for (let y = 28; y < H; y += 32) {
+            ctx.moveTo(0, y + 0.5);
+            ctx.lineTo(W, y + 0.5);
+          }
+          ctx.stroke();
+
+          const mult = state.step === 'installing' ? 2.6 : 1;
+          for (const p of particles) {
+            p.x += p.vx * mult;
+            p.y += p.vy * mult;
+            if (p.y < -0.05) {
+              p.y = 1.05;
+              p.x = Math.random();
+            }
+            if (p.x < -0.05) p.x = 1.05;
+            if (p.x > 1.05) p.x = -0.05;
+            ctx.fillStyle = `rgba(${rgb}, ${p.a * (isDark ? 0.9 : 0.45)})`;
+            ctx.beginPath();
+            ctx.arc(p.x * W, p.y * H, p.r, 0, Math.PI * 2);
+            ctx.fill();
+          }
+
+          if (burstAlpha > 0.01) {
+            const eg = ctx.createRadialGradient(46, 46, 4, 46, 46, 130);
+            eg.addColorStop(0, `rgba(16, 185, 129, ${burstAlpha * 0.25})`);
+            eg.addColorStop(1, 'rgba(16, 185, 129, 0)');
+            ctx.fillStyle = eg;
+            ctx.fillRect(0, 0, W, H);
+            burstAlpha *= 0.94;
+          }
+
+          requestAnimationFrame(drawCanvas);
+        }
+
+        function renderStepper() {
+          const items = [
+            { id: 'welcome', num: '01', label: 'Boas-vindas' },
+            { id: 'options', num: '02', label: 'Destino & Atalhos' },
+            { id: 'installing', num: '03', label: 'Instalação' },
+            { id: 'done', num: '04', label: 'Concluído' },
+          ];
+          const curIdx =
+            state.step === 'error'
+              ? 2
+              : items.findIndex((x) => x.id === state.step);
+
+          stepperEl.innerHTML = items
+            .map((it, idx) => {
+              const isDone =
+                idx < curIdx || (state.step === 'done' && idx === 3);
+              const isCur = idx === curIdx && !isDone;
+              const cls = isDone ? 'is-done' : isCur ? 'is-current' : '';
+              return `
+                <div class="step-row ${cls}">
+                  <span class="step-num hud-font">${isDone ? '✓' : it.num}</span>
+                  <span class="step-label">${it.label}</span>
+                </div>
+              `;
+            })
+            .join('');
+
+          emblemSvg.classList.toggle('is-pulsing', state.step === 'installing');
+        }
+
+        function switchHtml(id, title, desc, on) {
+          return `
+            <button type="button" class="switch-card" data-switch="${id}">
+              <div>
+                <div class="switch-title">${title}</div>
+                <div class="switch-desc">${desc}</div>
+              </div>
+              <span class="switch-track ${on ? 'on' : ''}">
+                <span class="switch-knob"></span>
+              </span>
+            </button>
+          `;
+        }
+
+        function triggerInstall() {
+          state.step = 'installing';
+          state.progress = 1;
+          state.stageTitle = 'Iniciando download oficial...';
+          state.stageDetail = 'Conectando ao GitHub Releases...';
+          state.logs = ['> Preparando instalação silenciosa do NavEasy...'];
+          render();
+          postHost({
+            type: 'startInstall',
+            installDir: state.installDir,
+            desktopShortcut: state.desktopShortcut,
+            startMenuShortcut: state.startMenuShortcut,
+            launchAfter: state.launchAfter,
+          });
+        }
+
+        function render() {
+          renderStepper();
+
+          tbVersion.textContent = state.version
+            ? `V${state.version} · WIN X64`
+            : 'ONLINE · X64';
+
+          if (state.step === 'welcome') {
+            const pillText = state.releaseLoading
+              ? 'CONSULTANDO GITHUB RELEASES...'
+              : state.releaseError
+                ? 'SEM CONEXÃO COM O GITHUB'
+                : `RELEASE OFICIAL · V${state.version} · WIN X64`;
+            const pillCls = state.releaseError ? 'pill err hud-font' : 'pill hud-font';
+
+            bodyEl.innerHTML = `
+              <div class="step-pane">
+                <div class="${pillCls}">
+                  ${state.releaseError ? '!' : '<span class="dot-ok"></span>'}
+                  <span>${escHtml(pillText)}</span>
+                </div>
+                <h1 class="heading-lg brand-font">Instale o NavEasy</h1>
+                <p class="lead">
+                  Navegador desktop da <strong>Teltech</strong> para desenvolvimento web, múltiplas telas responsivas, inspeção de APIs/segurança e acesso remoto integrado.
+                </p>
+                ${
+                  state.releaseError
+                    ? `<div class="error-detail hud-font">${escHtml(state.releaseError)}</div>`
+                    : `<div class="spec-grid">
+                        <div class="spec-card">
+                          <div class="spec-label hud-font">Download</div>
+                          <div class="spec-val">${escHtml(state.packageSizeText)}</div>
+                        </div>
+                        <div class="spec-card">
+                          <div class="spec-label hud-font">Atualização</div>
+                          <div class="spec-val">Automática</div>
+                        </div>
+                        <div class="spec-card">
+                          <div class="spec-label hud-font">Integridade</div>
+                          <div class="spec-val ok">SHA-512 OK</div>
+                        </div>
+                      </div>`
+                }
+              </div>
+            `;
+
+            footerEl.innerHTML = state.releaseError
+              ? `
+                <button type="button" id="act-close-err" class="btn btn-ghost">Fechar</button>
+                <button type="button" id="act-retry-meta" class="btn btn-primary">Tentar novamente</button>
+              `
+              : `
+                <button type="button" id="act-options" class="btn btn-ghost" ${state.releaseLoading ? 'disabled' : ''}>
+                  Personalizar pasta
+                </button>
+                <button type="button" id="act-install" class="btn btn-primary" ${state.releaseLoading ? 'disabled' : ''}>
+                  ${state.releaseLoading ? 'Carregando...' : 'Instalar agora →'}
+                </button>
+              `;
+
+            const closeErr = document.getElementById('act-close-err');
+            if (closeErr) closeErr.onclick = () => postHost({ type: 'close' });
+            const retryMeta = document.getElementById('act-retry-meta');
+            if (retryMeta) {
+              retryMeta.onclick = () => {
+                state.releaseLoading = true;
+                state.releaseError = null;
+                render();
+                postHost({ type: 'refreshRelease' });
+              };
+            }
+            const optBtn = document.getElementById('act-options');
+            if (optBtn) {
+              optBtn.onclick = () => {
+                state.step = 'options';
+                render();
+              };
+            }
+            const instBtn = document.getElementById('act-install');
+            if (instBtn) instBtn.onclick = triggerInstall;
+            return;
+          }
+
+          if (state.step === 'options') {
+            bodyEl.innerHTML = `
+              <div class="step-pane">
+                <div class="eyebrow hud-font">CONFIGURAÇÃO DE DESTINO</div>
+                <h2 class="heading-md brand-font">Pasta e atalhos</h2>
+
+                <div class="field-head">
+                  <span>Diretório de instalação</span>
+                  <span class="hud-font">Livre: ${escHtml(state.freeSpaceText)}</span>
+                </div>
+                <div class="path-row">
+                  <div class="path-box hud-font" title="${escHtml(state.installDir)}">
+                    ${escHtml(state.installDir)}
+                  </div>
+                  <button type="button" id="act-browse" class="btn btn-ghost">
+                    Alterar...
+                  </button>
+                </div>
+
+                <div class="switch-list">
+                  ${switchHtml('desktopShortcut', 'Atalho na Área de Trabalho', 'Acesso rápido com o ícone oficial Teltech', state.desktopShortcut)}
+                  ${switchHtml('startMenuShortcut', 'Adicionar ao Menu Iniciar', 'Pesquisável direto pelo menu do Windows', state.startMenuShortcut)}
+                  ${switchHtml('launchAfter', 'Abrir NavEasy ao concluir', 'Inicia automaticamente ao final da instalação', state.launchAfter)}
+                </div>
+              </div>
+            `;
+
+            footerEl.innerHTML = `
+              <button type="button" id="act-back" class="btn btn-ghost">← Voltar</button>
+              <button type="button" id="act-confirm" class="btn btn-primary">Confirmar e instalar →</button>
+            `;
+
+            document.getElementById('act-back').onclick = () => {
+              state.step = 'welcome';
+              render();
+            };
+            document.getElementById('act-browse').onclick = () => {
+              postHost({ type: 'browseFolder', currentPath: state.installDir });
+            };
+            document.getElementById('act-confirm').onclick = triggerInstall;
+
+            bodyEl.querySelectorAll('[data-switch]').forEach((el) => {
+              el.addEventListener('click', () => {
+                const k = el.getAttribute('data-switch');
+                state[k] = !state[k];
+                render();
+              });
+            });
+            return;
+          }
+
+          if (state.step === 'installing') {
+            const pct = Math.max(0, Math.min(100, Math.round(state.progress)));
+            bodyEl.innerHTML = `
+              <div class="step-pane">
+                <div class="prog-head">
+                  <div>
+                    <div class="eyebrow hud-font">DOWNLOAD &amp; INSTALAÇÃO VERIFICADA</div>
+                    <h2 id="inst-title" class="heading-md brand-font">${escHtml(state.stageTitle)}</h2>
+                    <div id="inst-detail" class="prog-sub hud-font">${escHtml(state.stageDetail)}</div>
+                  </div>
+                  <div id="inst-pct" class="prog-pct hud-font">${pct}%</div>
+                </div>
+
+                <div class="prog-track">
+                  <div id="inst-fill" class="prog-fill" style="width:${pct}%;"></div>
+                </div>
+
+                <div id="inst-logs" class="log-box hud-font">
+                  ${state.logs.slice(-4).map((l) => `<div class="log-line">${escHtml(l)}</div>`).join('')}
+                </div>
+              </div>
+            `;
+
+            footerEl.innerHTML = `
+              <span class="foot-path hud-font" title="${escHtml(state.installDir)}">${escHtml(state.installDir)}</span>
+              <button type="button" id="act-cancel" class="btn btn-ghost">Cancelar</button>
+            `;
+
+            document.getElementById('act-cancel').onclick = () => {
+              postHost({ type: 'cancelInstall' });
+            };
+            return;
+          }
+
+          if (state.step === 'error') {
+            bodyEl.innerHTML = `
+              <div class="step-pane">
+                <div class="pill err hud-font">
+                  <span>!</span>
+                  <span>FALHA NA INSTALAÇÃO</span>
+                </div>
+                <h2 class="heading-lg brand-font">Não foi possível concluir</h2>
+                <div class="error-detail hud-font">${escHtml(state.errorMessage)}</div>
+              </div>
+            `;
+
+            footerEl.innerHTML = `
+              <button type="button" id="act-err-back" class="btn btn-ghost">← Voltar</button>
+              <button type="button" id="act-err-retry" class="btn btn-primary">Tentar novamente</button>
+            `;
+
+            document.getElementById('act-err-back').onclick = () => {
+              state.step = 'welcome';
+              render();
+            };
+            document.getElementById('act-err-retry').onclick = triggerInstall;
+            return;
+          }
+
+          // DONE
+          bodyEl.innerHTML = `
+            <div class="step-pane">
+              <div class="pill ok hud-font">
+                <span>✓</span>
+                <span>INSTALAÇÃO CONCLUÍDA</span>
+              </div>
+              <h1 class="heading-lg brand-font">NavEasy pronto para uso</h1>
+              <p class="lead">
+                Instalação finalizada com validação criptográfica <strong>SHA-512</strong> e atualizações automáticas ativadas.
+              </p>
+              <div class="summary-card">
+                <div class="summary-row">
+                  <span class="summary-k">Versão instalada</span>
+                  <span class="summary-v hud-font">v${escHtml(state.version || '0.1.1')} (win-x64)</span>
+                </div>
+                <div class="summary-row">
+                  <span class="summary-k">Diretório</span>
+                  <span class="summary-v hud-font" title="${escHtml(state.installDir)}">${escHtml(state.installDir)}</span>
+                </div>
+                <div class="summary-row">
+                  <span class="summary-k">Auto-Update</span>
+                  <span class="summary-v ok hud-font">Ativo (GitHub Releases)</span>
+                </div>
+              </div>
+            </div>
+          `;
+
+          footerEl.innerHTML = `
+            <button type="button" id="act-finish-close" class="btn btn-ghost">Fechar</button>
+            <button type="button" id="act-launch-app" class="btn btn-primary">Abrir NavEasy agora ↗</button>
+          `;
+
+          document.getElementById('act-finish-close').onclick = () =>
+            postHost({ type: 'close' });
+          document.getElementById('act-launch-app').onclick = () =>
+            postHost({ type: 'launchApp', exePath: state.installedExePath });
+        }
+
+        // Fast DOM update during installing step (avoids re-triggering pane-in animation on every chunk)
+        function patchProgressDom() {
+          if (state.step !== 'installing') {
+            render();
+            return;
+          }
+          const pct = Math.max(0, Math.min(100, Math.round(state.progress)));
+          const pctEl = document.getElementById('inst-pct');
+          const fillEl = document.getElementById('inst-fill');
+          const titleEl = document.getElementById('inst-title');
+          const detailEl = document.getElementById('inst-detail');
+          const logsEl = document.getElementById('inst-logs');
+          if (pctEl) pctEl.textContent = `${pct}%`;
+          if (fillEl) fillEl.style.width = `${pct}%`;
+          if (titleEl) titleEl.textContent = state.stageTitle;
+          if (detailEl) detailEl.textContent = state.stageDetail;
+          if (logsEl) {
+            logsEl.innerHTML = state.logs
+              .slice(-4)
+              .map((l) => `<div class="log-line">${escHtml(l)}</div>`)
+              .join('');
+          }
+        }
+
+        // Messages from C# Native Host
+        window.__onHostMessage = function (msg) {
+          if (!msg || typeof msg !== 'object') return;
+          switch (msg.type) {
+            case 'init':
+              if (msg.installDir) state.installDir = msg.installDir;
+              if (msg.freeSpaceText) state.freeSpaceText = msg.freeSpaceText;
+              if (msg.theme === 'light' || msg.theme === 'dark') {
+                state.theme = msg.theme;
+                applyTheme();
+              }
+              render();
+              break;
+            case 'releaseInfo':
+              state.releaseLoading = false;
+              state.releaseError = null;
+              state.version = msg.version || '';
+              state.packageSizeText = msg.sizeText || '—';
+              render();
+              break;
+            case 'releaseError':
+              state.releaseLoading = false;
+              state.releaseError = msg.message || 'Falha ao consultar GitHub Releases.';
+              render();
+              break;
+            case 'folderSelected':
+              if (msg.installDir) state.installDir = msg.installDir;
+              if (msg.freeSpaceText) state.freeSpaceText = msg.freeSpaceText;
+              render();
+              break;
+            case 'progress':
+              state.progress = typeof msg.percent === 'number' ? msg.percent : state.progress;
+              if (msg.title) state.stageTitle = msg.title;
+              if (msg.detail) state.stageDetail = msg.detail;
+              if (msg.log) state.logs.push(msg.log);
+              patchProgressDom();
+              break;
+            case 'cancelled':
+              state.step = 'welcome';
+              render();
+              break;
+            case 'complete':
+              state.step = 'done';
+              state.progress = 100;
+              state.installedExePath = msg.exePath || '';
+              burstAlpha = 1;
+              render();
+              break;
+            case 'error':
+              state.step = 'error';
+              state.errorMessage = msg.message || 'Erro inesperado durante a instalação.';
+              render();
+              break;
+            default:
+              break;
+          }
+        };
+
+        if (window.chrome && window.chrome.webview) {
+          window.chrome.webview.addEventListener('message', (ev) => {
+            const payload =
+              typeof ev.data === 'string' ? JSON.parse(ev.data) : ev.data;
+            window.__onHostMessage(payload);
+          });
+        }
+
+        window.addEventListener('resize', resizeCanvas);
+        resizeCanvas();
+        applyTheme();
+        render();
+        requestAnimationFrame(drawCanvas);
+        postHost({ type: 'ready' });
+      })();
+    </script>
+  </body>
+</html>

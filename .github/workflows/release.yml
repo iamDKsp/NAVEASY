@@ -58,6 +58,10 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: npx electron-builder --win --publish never
 
+      - name: Build custom Teltech online installer (NavEasy-Setup.exe)
+        shell: pwsh
+        run: npm run build:installer
+
       - name: Publish single atomic GitHub Release
         shell: pwsh
         env:
@@ -65,11 +69,12 @@ jobs:
         run: |
           $pkgVersion = (Get-Content package.json -Raw | ConvertFrom-Json).version
           $tag = "v$pkgVersion"
+          $setupExe = "release/NavEasy-Setup.exe"
           $exe = "release/NavEasy-$pkgVersion-win-x64.exe"
           $blockmap = "release/NavEasy-$pkgVersion-win-x64.exe.blockmap"
           $latest = "release/latest.yml"
 
-          foreach ($f in @($exe, $blockmap, $latest)) {
+          foreach ($f in @($setupExe, $exe, $blockmap, $latest)) {
             if (-not (Test-Path $f)) {
               Write-Error "Expected build artifact not found: $f"
               exit 1
@@ -82,10 +87,10 @@ jobs:
 
           if ($releaseExists) {
             Write-Host "Release $tag already exists; uploading assets with --clobber..."
-            gh release upload $tag $exe $blockmap $latest --clobber
+            gh release upload $tag $setupExe $exe $blockmap $latest --clobber
           } else {
             Write-Host "Creating single atomic GitHub Release $tag..."
-            gh release create $tag $exe $blockmap $latest --title "NavEasy $tag" --generate-notes --latest
+            gh release create $tag $setupExe $exe $blockmap $latest --title "NavEasy $tag" --generate-notes --latest
           }
           if ($LASTEXITCODE -ne 0) {
             exit $LASTEXITCODE
