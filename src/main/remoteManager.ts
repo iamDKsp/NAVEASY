@@ -8,6 +8,18 @@ import type {
   RemoteSavedPeer,
   RemoteStateSnapshot,
 } from '../shared/types';
+import {
+  DEFAULT_REMOTE_RELAY_URL,
+  isLegacyRemoteRelayUrl,
+  LEGACY_REMOTE_RELAY_URLS,
+  normalizeRelayHttpUrl,
+} from '../shared/remoteConfig';
+
+export {
+  DEFAULT_REMOTE_RELAY_URL,
+  LEGACY_REMOTE_RELAY_URLS,
+  normalizeRelayHttpUrl,
+};
 
 export const PBKDF2_ITERATIONS = 120_000;
 const CHALLENGE_TTL_MS = 30_000;
@@ -63,23 +75,10 @@ export function computeChallengeHmacHex(
   return crypto.createHmac('sha256', keyBuf).update(nonce, 'utf8').digest('hex');
 }
 
-export function normalizeRelayHttpUrl(raw: string): string {
-  const trimmed = raw.trim().replace(/\/+$/, '');
-  if (!trimmed) return '';
-  if (/^wss?:\/\//i.test(trimmed)) {
-    return trimmed
-      .replace(/^wss:\/\//i, 'https://')
-      .replace(/^ws:\/\//i, 'http://')
-      .replace(/\/ws$/i, '');
-  }
-  if (/^https?:\/\//i.test(trimmed)) {
-    return trimmed.replace(/\/ws$/i, '');
-  }
-  return `https://${trimmed}`.replace(/\/ws$/i, '');
-}
-
 export class RemoteManager {
   private readonly storagePath: string;
+  private readonly defaultRelayUrl: string;
+  private readonly deprecatedRelayUrls: readonly string[];
   private config: PersistedRemoteConfig;
   private readonly pendingChallenges = new Map<string, PendingChallenge>();
   private readonly authenticatedSessions = new Set<string>();
@@ -90,16 +89,22 @@ export class RemoteManager {
   constructor(options: {
     storagePath: string;
     defaultRelayUrl?: string;
+    deprecatedRelayUrls?: readonly string[];
     defaultDeviceName?: string;
   }) {
     this.storagePath = options.storagePath;
+    this.defaultRelayUrl = options.defaultRelayUrl
+      ? normalizeRelayHttpUrl(options.defaultRelayUrl)
+      : '';
+    this.deprecatedRelayUrls =
+      options.deprecatedRelayUrls ?? LEGACY_REMOTE_RELAY_URLS;
     this.config = {
       deviceId: generateNumericDeviceId(),
       deviceName: (options.defaultDeviceName || os.hostname() || 'Meu PC').slice(
         0,
         48,
       ),
-      relayUrl: options.defaultRelayUrl ?? '',
+      relayUrl: this.defaultRelayUrl,
       hostEnabled: false,
       independentCursor: true,
       passwordSalt: null,
@@ -107,6 +112,24 @@ export class RemoteManager {
       savedPeers: [],
     };
     this.load();
+  }
+
+  private resolvePersistedRelayUrl(rawUrl: string): {
+    url: string;
+    migrated: boolean;
+  } {
+    const cleanRelay = normalizeRelayHttpUrl(rawUrl);
+    if (!cleanRelay) {
+      return { url: '', migrated: false };
+    }
+    if (
+      this.defaultRelayUrl &&
+      isLegacyRemoteRelayUrl(cleanRelay, this.deprecatedRelayUrls) &&
+      cleanRelay.toLowerCase() !== this.defaultRelayUrl.toLowerCase()
+    ) {
+      return { url: this.defaultRelayUrl, migrated: true };
+    }
+    return { url: cleanRelay, migrated: false };
   }
 
   onChange(listener: (state: RemoteStateSnapshot) => void): () => void {
@@ -140,6 +163,7 @@ export class RemoteManager {
         return;
       }
       const rec = parsed as Partial<PersistedRemoteConfig>;
+      let migrated = false;
       if (typeof rec.deviceId === 'string' && /^[a-z0-9]{6,20}$/i.test(rec.deviceId)) {
         this.config.deviceId = rec.deviceId.toLowerCase();
       }
@@ -147,9 +171,12 @@ export class RemoteManager {
         this.config.deviceName = rec.deviceName.trim().slice(0, 48);
       }
       if (typeof rec.relayUrl === 'string') {
-        const cleanRelay = normalizeRelayHttpUrl(rec.relayUrl);
-        if (cleanRelay) {
-          this.config.relayUrl = cleanRelay;
+        const resolved = this.resolvePersistedRelayUrl(rec.relayUrl);
+        if (resolved.url) {
+          this.config.relayUrl = resolved.url;
+        }
+        if (resolved.migrated) {
+          migrated = true;
         }
       }
       if (typeof rec.hostEnabled === 'boolean') {
@@ -178,15 +205,24 @@ export class RemoteManager {
               typeof p.label === 'string',
           )
           .slice(0, MAX_SAVED_PEERS)
-          .map((p) => ({
-            id: p.id,
-            deviceId: p.deviceId.replace(/[^a-z0-9]/gi, '').toLowerCase(),
-            label: p.label.slice(0, 48),
-            ...(typeof p.relayUrl === 'string' && p.relayUrl
-              ? { relayUrl: normalizeRelayHttpUrl(p.relayUrl) }
-              : {}),
-            createdAt: typeof p.createdAt === 'number' ? p.createdAt : Date.now(),
-          }));
+          .map((p) => {
+            let peerRelay: string | undefined;
+            if (typeof p.relayUrl === 'string' && p.relayUrl) {
+              const resolved = this.resolvePersistedRelayUrl(p.relayUrl);
+              if (resolved.url) peerRelay = resolved.url;
+              if (resolved.migrated) migrated = true;
+            }
+            return {
+              id: p.id,
+              deviceId: p.deviceId.replace(/[^a-z0-9]/gi, '').toLowerCase(),
+              label: p.label.slice(0, 48),
+              ...(peerRelay ? { relayUrl: peerRelay } : {}),
+              createdAt: typeof p.createdAt === 'number' ? p.createdAt : Date.now(),
+            };
+          });
+      }
+      if (migrated) {
+        this.save();
       }
     } catch {
       this.save();

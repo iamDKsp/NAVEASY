@@ -4,11 +4,18 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   computeChallengeHmacHex,
+  DEFAULT_REMOTE_RELAY_URL,
   derivePasswordKeyHex,
   formatDeviceId,
+  LEGACY_REMOTE_RELAY_URLS,
   normalizeRelayHttpUrl,
   RemoteManager,
 } from '../src/main/remoteManager';
+import {
+  buildControllerRelayCandidates,
+  parseRemoteWebLink,
+  relayHttpToWsBase,
+} from '../src/shared/remoteConfig';
 import {
   codeToVirtualKey,
   planDesktopPointerCommands,
@@ -409,4 +416,131 @@ describe('NavEasy Remote — Auth, Input Mapping & Signaling Relay', () => {
       expect(ready).toBe(true);
     }
   }, 15000);
+
+  it('auto-migrates deprecated legacy Railway relay URL in persisted config and savedPeers while preserving custom relays', () => {
+    const dir = makeTempDir();
+    const storagePath = path.join(dir, 'naveasy-remote.json');
+    const legacyRelay = LEGACY_REMOTE_RELAY_URLS[0];
+    expect(legacyRelay).toBe('https://relay-production-bb2f58fd.up.railway.app');
+
+    fs.writeFileSync(
+      storagePath,
+      JSON.stringify(
+        {
+          deviceId: '123456789',
+          deviceName: 'Legacy-PC',
+          relayUrl: `${legacyRelay}/`,
+          hostEnabled: true,
+          independentCursor: true,
+          passwordSalt: '0123456789abcdef',
+          passwordKeyHex: 'a'.repeat(64),
+          savedPeers: [
+            {
+              id: 'peer-legacy',
+              deviceId: '987654321',
+              label: 'Escritorio',
+              relayUrl: legacyRelay,
+              createdAt: 1700000000000,
+            },
+            {
+              id: 'peer-custom',
+              deviceId: '555666777',
+              label: 'Servidor Privado',
+              relayUrl: 'https://relay.empresa.local:8443',
+              createdAt: 1700000000001,
+            },
+          ],
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    );
+
+    const mgr = new RemoteManager({
+      storagePath,
+      defaultRelayUrl: DEFAULT_REMOTE_RELAY_URL,
+      deprecatedRelayUrls: LEGACY_REMOTE_RELAY_URLS,
+    });
+
+    const snap = mgr.getPublicState();
+    expect(snap.relayUrl).toBe(DEFAULT_REMOTE_RELAY_URL);
+    expect(snap.savedPeers).toHaveLength(2);
+    expect(snap.savedPeers[0].relayUrl).toBe(DEFAULT_REMOTE_RELAY_URL);
+    expect(snap.savedPeers[1].relayUrl).toBe('https://relay.empresa.local:8443');
+
+    // Verify migration was persisted back to disk
+    const persisted = JSON.parse(fs.readFileSync(storagePath, 'utf8')) as {
+      relayUrl: string;
+      savedPeers: Array<{ relayUrl?: string }>;
+    };
+    expect(persisted.relayUrl).toBe(DEFAULT_REMOTE_RELAY_URL);
+    expect(persisted.savedPeers[0].relayUrl).toBe(DEFAULT_REMOTE_RELAY_URL);
+    expect(persisted.savedPeers[1].relayUrl).toBe(
+      'https://relay.empresa.local:8443',
+    );
+
+    // Custom host relay URLs must never be overwritten
+    const customPath = path.join(dir, 'custom-remote.json');
+    fs.writeFileSync(
+      customPath,
+      JSON.stringify({
+        deviceId: '222333444',
+        deviceName: 'Custom-PC',
+        relayUrl: 'http://192.168.1.50:8787',
+        hostEnabled: false,
+        savedPeers: [],
+      }),
+      'utf8',
+    );
+    const customMgr = new RemoteManager({
+      storagePath: customPath,
+      defaultRelayUrl: DEFAULT_REMOTE_RELAY_URL,
+      deprecatedRelayUrls: LEGACY_REMOTE_RELAY_URLS,
+    });
+    expect(customMgr.getPublicState().relayUrl).toBe('http://192.168.1.50:8787');
+  });
+
+  it('normalizes relay URLs, parses pasted web links, and builds legacy fallback candidates only for default relay', () => {
+    expect(
+      normalizeRelayHttpUrl(
+        'https://relay-production-03c9d334.up.railway.app/?id=897408236',
+      ),
+    ).toBe('https://relay-production-03c9d334.up.railway.app');
+    expect(normalizeRelayHttpUrl('192.168.0.15:8787/ws')).toBe(
+      'http://192.168.0.15:8787',
+    );
+    expect(normalizeRelayHttpUrl('javascript:alert(1)')).toBe('');
+    expect(
+      relayHttpToWsBase(
+        'https://relay-production-03c9d334.up.railway.app/?id=897408236',
+      ),
+    ).toBe('wss://relay-production-03c9d334.up.railway.app');
+    expect(relayHttpToWsBase('http://192.168.0.15:8787/')).toBe(
+      'ws://192.168.0.15:8787',
+    );
+
+    expect(
+      parseRemoteWebLink(
+        'https://relay-production-bb2f58fd.up.railway.app/?id=897408236',
+      ),
+    ).toEqual({
+      relayUrl: 'https://relay-production-bb2f58fd.up.railway.app',
+      deviceId: '897408236',
+    });
+    expect(parseRemoteWebLink('897 408 236')).toBeNull();
+
+    // Default relay gets legacy relay as transparent fallback
+    expect(buildControllerRelayCandidates(DEFAULT_REMOTE_RELAY_URL)).toEqual([
+      DEFAULT_REMOTE_RELAY_URL,
+      ...LEGACY_REMOTE_RELAY_URLS,
+    ]);
+    // Explicit legacy or custom/LAN relay never falls back to another server
+    expect(
+      buildControllerRelayCandidates(LEGACY_REMOTE_RELAY_URLS[0]),
+    ).toEqual([LEGACY_REMOTE_RELAY_URLS[0]]);
+    expect(
+      buildControllerRelayCandidates('http://192.168.1.10:8787'),
+    ).toEqual(['http://192.168.1.10:8787']);
+  });
 });

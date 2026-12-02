@@ -22,6 +22,11 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import {
+  DEFAULT_REMOTE_RELAY_URL,
+  normalizeRelayHttpUrl,
+  parseRemoteWebLink,
+} from '@shared/remoteConfig';
 import type {
   RemoteComboId,
   RemoteConfigUpdateInput,
@@ -90,8 +95,25 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
   const [targetRelayUrl, setTargetRelayUrl] = useState(
     remoteState.relayUrl || remoteState.localRelayUrl || '',
   );
+  const targetRelayManualRef = useRef(false);
   const [saveFavorite, setSaveFavorite] = useState(true);
   const [connecting, setConnecting] = useState(false);
+
+  useEffect(() => {
+    setDeviceName(remoteState.deviceName);
+  }, [remoteState.deviceName]);
+
+  useEffect(() => {
+    setRelayUrl(remoteState.relayUrl);
+  }, [remoteState.relayUrl]);
+
+  useEffect(() => {
+    if (!targetRelayManualRef.current) {
+      setTargetRelayUrl(
+        remoteState.relayUrl || remoteState.localRelayUrl || '',
+      );
+    }
+  }, [remoteState.relayUrl, remoteState.localRelayUrl]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -121,15 +143,19 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
       setHostErr('A senha pessoal deve ter pelo menos 6 caracteres.');
       return;
     }
+    const cleanHostRelay = relayUrl.trim()
+      ? normalizeRelayHttpUrl(relayUrl) || relayUrl.trim()
+      : '';
     setSavingHost(true);
     try {
       const updated = await onUpdateConfig({
         deviceName: deviceName.trim() || remoteState.deviceName,
-        relayUrl: relayUrl.trim(),
+        relayUrl: cleanHostRelay,
         ...(newPassword ? { password: newPassword } : {}),
         ...(newPassword && !remoteState.hostEnabled ? { hostEnabled: true } : {}),
       });
       if (updated) {
+        setRelayUrl(updated.relayUrl);
         setNewPassword('');
         setHostFeedback(
           newPassword
@@ -147,9 +173,12 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
     setHostFeedback(null);
     if (!remoteState.hostEnabled && !remoteState.hasPassword) {
       if (newPassword.length >= 6) {
+        const cleanHostRelay = relayUrl.trim()
+          ? normalizeRelayHttpUrl(relayUrl) || relayUrl.trim()
+          : '';
         await onUpdateConfig({
           password: newPassword,
-          relayUrl: relayUrl.trim(),
+          relayUrl: cleanHostRelay,
           hostEnabled: true,
         });
         setNewPassword('');
@@ -164,22 +193,69 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
     await onUpdateConfig({ hostEnabled: !remoteState.hostEnabled });
   };
 
+  const handleTargetIdChange = (rawValue: string) => {
+    const parsed = parseRemoteWebLink(rawValue);
+    if (parsed) {
+      setTargetRelayUrl(parsed.relayUrl);
+      targetRelayManualRef.current = true;
+      if (parsed.deviceId) {
+        setTargetId(parsed.deviceId);
+        return;
+      }
+    }
+    setTargetId(rawValue);
+  };
+
+  const handleTargetRelayChange = (rawValue: string) => {
+    targetRelayManualRef.current = true;
+    const parsed = parseRemoteWebLink(rawValue);
+    if (parsed && parsed.deviceId) {
+      setTargetRelayUrl(parsed.relayUrl);
+      if (!targetId.trim()) {
+        setTargetId(parsed.deviceId);
+      }
+      return;
+    }
+    setTargetRelayUrl(rawValue);
+  };
+
   const handleConnectSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     onClearViewerError();
+
+    const idLink = parseRemoteWebLink(targetId);
+    const relayLink = parseRemoteWebLink(targetRelayUrl);
+    const resolvedId = (
+      idLink?.deviceId ||
+      (!idLink ? targetId : '') ||
+      relayLink?.deviceId ||
+      ''
+    ).trim();
+    const resolvedRelay =
+      normalizeRelayHttpUrl(
+        idLink?.relayUrl || relayLink?.relayUrl || targetRelayUrl,
+      ) || targetRelayUrl.trim();
+
+    if (resolvedId && resolvedId !== targetId) {
+      setTargetId(resolvedId);
+    }
+    if (resolvedRelay && resolvedRelay !== targetRelayUrl) {
+      setTargetRelayUrl(resolvedRelay);
+    }
+
     setConnecting(true);
     try {
       const ok = await onConnectToPeer({
-        deviceId: targetId,
+        deviceId: resolvedId || targetId,
         password: targetPassword,
-        relayUrl: targetRelayUrl,
+        relayUrl: resolvedRelay,
       });
       if (ok) {
         if (saveFavorite) {
           await onSavePeer({
-            deviceId: targetId,
-            label: targetLabel.trim() || targetId,
-            relayUrl: targetRelayUrl.trim() || undefined,
+            deviceId: resolvedId || targetId,
+            label: targetLabel.trim() || resolvedId || targetId,
+            relayUrl: resolvedRelay || undefined,
           });
         }
         onClose();
@@ -510,7 +586,7 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
                     type="text"
                     value={relayUrl}
                     onChange={(e) => setRelayUrl(e.target.value)}
-                    placeholder="https://relay-production-03c9d334.up.railway.app"
+                    placeholder={DEFAULT_REMOTE_RELAY_URL}
                     spellCheck={false}
                     className="w-full rounded-lg border border-line bg-canvas px-3 py-2 font-mono text-xs text-ink placeholder:text-ink-subtle focus:border-accent focus:outline-none"
                   />
@@ -572,7 +648,10 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
                           onClick={() => {
                             setTargetId(peer.deviceId);
                             setTargetLabel(peer.label);
-                            if (peer.relayUrl) setTargetRelayUrl(peer.relayUrl);
+                            if (peer.relayUrl) {
+                              setTargetRelayUrl(peer.relayUrl);
+                              targetRelayManualRef.current = true;
+                            }
                           }}
                           className="min-w-0 flex-1 text-left"
                         >
@@ -602,13 +681,13 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <label className="block">
                     <span className="mb-1 block text-[11px] font-medium text-ink-secondary">
-                      ID do PC remoto
+                      ID do PC remoto (ou link web)
                     </span>
                     <input
                       type="text"
                       value={targetId}
-                      onChange={(e) => setTargetId(e.target.value)}
-                      placeholder="842 917 305"
+                      onChange={(e) => handleTargetIdChange(e.target.value)}
+                      placeholder="842 917 305 ou cole o link"
                       required
                       className="w-full rounded-lg border border-line bg-canvas px-3 py-2 font-mono text-xs text-ink placeholder:text-ink-subtle focus:border-accent focus:outline-none"
                     />
@@ -648,8 +727,8 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
                     <input
                       type="text"
                       value={targetRelayUrl}
-                      onChange={(e) => setTargetRelayUrl(e.target.value)}
-                      placeholder="https://relay-production-03c9d334.up.railway.app"
+                      onChange={(e) => handleTargetRelayChange(e.target.value)}
+                      placeholder={DEFAULT_REMOTE_RELAY_URL}
                       spellCheck={false}
                       required
                       className="w-full rounded-lg border border-line bg-canvas px-3 py-2 font-mono text-xs text-ink placeholder:text-ink-subtle focus:border-accent focus:outline-none"

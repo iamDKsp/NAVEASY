@@ -1,4 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  buildControllerRelayCandidates,
+  normalizeRelayHttpUrl,
+  parseRemoteWebLink,
+  relayHttpToWsBase,
+} from '@shared/remoteConfig';
 import type {
   RemoteComboId,
   RemoteConfigUpdateInput,
@@ -52,27 +58,23 @@ const WEBRTC_DISCONNECT_GRACE_MS = 6000;
 const FALLBACK_FRAME_INTERVAL_MS = 60; // ~16 FPS emergency fallback
 const FALLBACK_MAX_WIDTH = 1600;
 const FALLBACK_JPEG_QUALITY = 0.78;
+const ICE_CONFIG_TIMEOUT_MS = 3500;
+const CONTROLLER_HANDSHAKE_TIMEOUT_MS = 10000;
+const FALLBACK_RELAY_HANDSHAKE_TIMEOUT_MS = 5000;
 
-function httpToWsBase(httpUrl: string): string {
-  const clean = httpUrl.trim().replace(/\/+$/, '');
-  if (/^wss?:\/\//i.test(clean)) return clean.replace(/\/ws$/i, '');
-  if (/^https:\/\//i.test(clean)) {
-    return clean.replace(/^https:\/\//i, 'wss://').replace(/\/ws$/i, '');
-  }
-  if (/^http:\/\//i.test(clean)) {
-    return clean.replace(/^http:\/\//i, 'ws://').replace(/\/ws$/i, '');
-  }
-  return `wss://${clean.replace(/\/ws$/i, '')}`;
+function isHostOfflineErrorMessage(message: string): boolean {
+  return /offline|desligado/i.test(message);
 }
 
 async function fetchIceServers(relayHttpUrl: string): Promise<RTCIceServer[]> {
+  const httpBase = normalizeRelayHttpUrl(relayHttpUrl);
+  if (!httpBase) return DEFAULT_ICE_SERVERS;
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), ICE_CONFIG_TIMEOUT_MS);
   try {
-    const clean = relayHttpUrl.trim().replace(/\/+$/, '');
-    const httpBase = clean
-      .replace(/^wss:\/\//i, 'https://')
-      .replace(/^ws:\/\//i, 'http://')
-      .replace(/\/ws$/i, '');
-    const res = await fetch(`${httpBase}/ice-config`);
+    const res = await fetch(`${httpBase}/ice-config`, {
+      signal: controller.signal,
+    });
     if (!res.ok) return DEFAULT_ICE_SERVERS;
     const data = (await res.json()) as { iceServers?: RTCIceServer[] };
     if (Array.isArray(data.iceServers) && data.iceServers.length > 0) {
@@ -80,6 +82,8 @@ async function fetchIceServers(relayHttpUrl: string): Promise<RTCIceServer[]> {
     }
   } catch {
     // fallback to STUN
+  } finally {
+    window.clearTimeout(timer);
   }
   return DEFAULT_ICE_SERVERS;
 }
@@ -390,6 +394,8 @@ export function useRemoteAccess(options: {
   const viewerPcRef = useRef<RTCPeerConnection | null>(null);
   const viewerDcRef = useRef<RTCDataChannel | null>(null);
   const viewerSessionIdRef = useRef<string | null>(null);
+  const viewerConnectSeqRef = useRef<number>(0);
+  const viewerCancelPendingRef = useRef<(() => void) | null>(null);
   const viewerFallbackActiveRef = useRef<boolean>(false);
   const viewerHasFrameRef = useRef<boolean>(false);
   const viewerFallbackTimerRef = useRef<number | null>(null);
@@ -827,7 +833,11 @@ export function useRemoteAccess(options: {
 
       let ws: WebSocket;
       try {
-        ws = new WebSocket(`${httpToWsBase(effectiveRelayUrl)}/ws`);
+        const wsBase = relayHttpToWsBase(effectiveRelayUrl);
+        if (!wsBase) {
+          throw new Error('URL do servidor relay inválida.');
+        }
+        ws = new WebSocket(`${wsBase}/ws`);
       } catch (err) {
         setRelayStatus('error');
         setRelayError(err instanceof Error ? err.message : String(err));
@@ -1290,6 +1300,9 @@ export function useRemoteAccess(options: {
 
   // Controller Viewer teardown
   const disconnectViewer = useCallback((notifyMessage?: string) => {
+    viewerConnectSeqRef.current += 1;
+    const cancelPending = viewerCancelPendingRef.current;
+    viewerCancelPendingRef.current = null;
     if (viewerFallbackTimerRef.current !== null) {
       window.clearTimeout(viewerFallbackTimerRef.current);
       viewerFallbackTimerRef.current = null;
@@ -1298,6 +1311,8 @@ export function useRemoteAccess(options: {
       window.clearTimeout(viewerDisconnectTimerRef.current);
       viewerDisconnectTimerRef.current = null;
     }
+    const dc = viewerDcRef.current;
+    const pc = viewerPcRef.current;
     const ws = viewerWsRef.current;
     const sid = viewerSessionIdRef.current;
     if (ws && ws.readyState === WebSocket.OPEN && sid) {
@@ -1305,15 +1320,6 @@ export function useRemoteAccess(options: {
         ws.send(JSON.stringify({ type: 'session-end', sessionId: sid }));
       } catch {}
     }
-    try {
-      viewerDcRef.current?.close();
-    } catch {}
-    try {
-      viewerPcRef.current?.close();
-    } catch {}
-    try {
-      ws?.close();
-    } catch {}
     viewerDcRef.current = null;
     viewerPcRef.current = null;
     viewerWsRef.current = null;
@@ -1321,6 +1327,16 @@ export function useRemoteAccess(options: {
     viewerFallbackActiveRef.current = false;
     viewerHasFrameRef.current = false;
     lastViewerFallbackFrameRef.current = null;
+    try {
+      dc?.close();
+    } catch {}
+    try {
+      pc?.close();
+    } catch {}
+    try {
+      ws?.close();
+    } catch {}
+    cancelPending?.();
     setViewerSession(null);
     if (notifyMessage) {
       setViewerError(notifyMessage);
@@ -1365,8 +1381,19 @@ export function useRemoteAccess(options: {
       disconnectViewer();
       setViewerError(null);
 
-      const cleanId = params.deviceId.replace(/[^a-z0-9]/gi, '').toLowerCase();
-      const targetRelay = params.relayUrl.trim();
+      // Allow pasting a full quick web link into either deviceId or relayUrl
+      const idLink = parseRemoteWebLink(params.deviceId);
+      const relayLink = parseRemoteWebLink(params.relayUrl);
+      const rawDeviceId =
+        idLink?.deviceId ||
+        (!idLink ? params.deviceId : '') ||
+        relayLink?.deviceId ||
+        '';
+      const cleanId = rawDeviceId.replace(/[^a-z0-9]/gi, '').toLowerCase();
+      const normalizedRelay = normalizeRelayHttpUrl(
+        idLink?.relayUrl || relayLink?.relayUrl || params.relayUrl,
+      );
+
       if (cleanId.length < 6) {
         setViewerError('Informe um ID de computador válido.');
         return false;
@@ -1375,480 +1402,647 @@ export function useRemoteAccess(options: {
         setViewerError('Informe a senha pessoal do computador remoto.');
         return false;
       }
-      if (!targetRelay) {
-        setViewerError('Informe a URL do servidor relay.');
+      if (!normalizedRelay) {
+        setViewerError('Informe uma URL válida para o servidor relay.');
         return false;
       }
 
-      setViewerSession({
-        deviceId: cleanId,
-        hostName: cleanId,
-        relayUrl: targetRelay,
-        status: 'connecting',
-        transport: 'webrtc',
-        statusMessage: 'Conectando ao servidor relay...',
-        stream: null,
-        displays: [],
-        activeSourceId: '',
-        independentCursor: true,
-        parallelUrl: '',
-      });
+      const relayCandidates = buildControllerRelayCandidates(normalizedRelay);
+      if (relayCandidates.length === 0) {
+        setViewerError('Informe uma URL válida para o servidor relay.');
+        return false;
+      }
 
-      const iceServers = await fetchIceServers(targetRelay);
-      const ws = new WebSocket(`${httpToWsBase(targetRelay)}/ws`);
-      viewerWsRef.current = ws;
+      const mySeq = ++viewerConnectSeqRef.current;
 
-      return new Promise<boolean>((resolve) => {
-        let settled = false;
-        let remoteDescSet = false;
-        let answerSent = false;
-        const pendingRemoteIce: RTCIceCandidateInit[] = [];
-        const pendingLocalIce: RTCIceCandidateInit[] = [];
+      type AttemptResult =
+        | { ok: true }
+        | {
+            ok: false;
+            offline: boolean;
+            cancelled?: boolean;
+            error: string;
+          };
 
-        const finish = (ok: boolean, errMsg?: string) => {
-          if (settled) return;
-          settled = true;
-          if (!ok) {
-            disconnectViewer(errMsg || 'Falha na conexão remota.');
-          }
-          resolve(ok);
-        };
+      const attemptRelay = async (
+        candidateRelay: string,
+        isFallback: boolean,
+      ): Promise<AttemptResult> => {
+        if (viewerConnectSeqRef.current !== mySeq) {
+          return { ok: false, offline: false, cancelled: true, error: '' };
+        }
 
-        const applyControlMeta = (data: {
-          type?: string;
-          displays?: RemoteDisplayInfo[];
-          activeSourceId?: string;
-          independentCursor?: boolean;
-          independent?: boolean;
-          url?: string;
-        }) => {
-          if (data.type === 'transport-webrtc') {
-            viewerFallbackActiveRef.current = false;
-            setViewerSession((prev) =>
-              prev ? { ...prev, transport: 'webrtc' } : prev,
-            );
-            return;
-          }
-          if (data.type === 'displays' && Array.isArray(data.displays)) {
-            const activeObj = data.displays.find(
-              (d) => d.sourceId === data.activeSourceId,
-            );
-            setViewerSession((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    displays: data.displays ?? [],
-                    activeSourceId: data.activeSourceId ?? '',
-                    ...(typeof data.independentCursor === 'boolean'
-                      ? { independentCursor: data.independentCursor }
-                      : {}),
-                    parallelUrl: activeObj?.url || prev.parallelUrl,
-                  }
-                : prev,
-            );
-          } else if (
-            data.type === 'cursor-mode' &&
-            typeof data.independent === 'boolean'
-          ) {
-            setViewerSession((prev) =>
-              prev
-                ? { ...prev, independentCursor: Boolean(data.independent) }
-                : prev,
-            );
-          } else if (
-            data.type === 'parallel-meta' &&
-            typeof data.url === 'string'
-          ) {
-            setViewerSession((prev) =>
-              prev ? { ...prev, parallelUrl: data.url ?? '' } : prev,
-            );
-          }
-        };
+        setViewerSession({
+          deviceId: cleanId,
+          hostName: cleanId,
+          relayUrl: candidateRelay,
+          status: 'connecting',
+          transport: 'webrtc',
+          statusMessage: isFallback
+            ? 'Procurando computador no servidor relay legado...'
+            : 'Conectando ao servidor relay...',
+          stream: null,
+          displays: [],
+          activeSourceId: '',
+          independentCursor: true,
+          parallelUrl: '',
+        });
 
-        const requestViewerWsFallback = () => {
-          if (viewerFallbackActiveRef.current) return;
-          if (
-            ws.readyState === WebSocket.OPEN &&
-            viewerSessionIdRef.current
-          ) {
-            setViewerSession((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    statusMessage:
-                      'Conexão direta bloqueada pela rede — ativando modo Relay automático...',
-                  }
-                : prev,
-            );
-            try {
-              ws.send(
-                JSON.stringify({
-                  type: 'relay-fallback-request',
-                  sessionId: viewerSessionIdRef.current,
-                }),
-              );
-            } catch {}
-          }
-        };
+        const iceServers = await fetchIceServers(candidateRelay);
+        if (viewerConnectSeqRef.current !== mySeq) {
+          return { ok: false, offline: false, cancelled: true, error: '' };
+        }
 
-        ws.onopen = () => {
-          if (viewerWsRef.current !== ws) return;
-          ws.send(
-            JSON.stringify({
-              type: 'controller-connect',
-              deviceId: cleanId,
-              controllerLabel: remoteState.deviceName || 'NavEasy',
-            }),
-          );
-        };
+        const wsBase = relayHttpToWsBase(candidateRelay);
+        if (!wsBase) {
+          return {
+            ok: false,
+            offline: false,
+            error: 'URL do servidor relay inválida.',
+          };
+        }
 
-        ws.onmessage = async (ev) => {
-          if (viewerWsRef.current !== ws) return;
-          let msg: Record<string, unknown>;
-          try {
-            msg = JSON.parse(String(ev.data)) as Record<string, unknown>;
-          } catch {
-            return;
-          }
+        let ws: WebSocket;
+        try {
+          ws = new WebSocket(`${wsBase}/ws`);
+        } catch {
+          return {
+            ok: false,
+            offline: false,
+            error: 'Não foi possível alcançar o servidor relay.',
+          };
+        }
+        viewerWsRef.current = ws;
 
-          if (msg.type === 'error') {
-            finish(false, String(msg.message || 'Computador indisponível.'));
-            return;
-          }
+        return new Promise<AttemptResult>((resolve) => {
+          let settled = false;
+          let remoteDescSet = false;
+          let answerSent = false;
+          const pendingRemoteIce: RTCIceCandidateInit[] = [];
+          const pendingLocalIce: RTCIceCandidateInit[] = [];
+          let handshakeTimer: number | null = window.setTimeout(() => {
+            handshakeTimer = null;
+            settle({
+              ok: false,
+              offline: false,
+              error: 'Tempo esgotado ao aguardar resposta do servidor relay.',
+            });
+          }, isFallback
+            ? FALLBACK_RELAY_HANDSHAKE_TIMEOUT_MS
+            : CONTROLLER_HANDSHAKE_TIMEOUT_MS);
 
-          if (msg.type === 'auth-challenge' && typeof msg.sessionId === 'string') {
-            viewerSessionIdRef.current = msg.sessionId;
-            setViewerSession((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    hostName: String(msg.hostName || prev.deviceId),
-                    status: 'authenticating',
-                    statusMessage: 'Autenticando senha pessoal...',
-                  }
-                : prev,
-            );
-            try {
-              const proof = await computeWebCryptoProof(
-                params.password,
-                String(msg.salt || ''),
-                Number(msg.iterations || 120000),
-                String(msg.nonce || ''),
-              );
-              ws.send(
-                JSON.stringify({
-                  type: 'auth-response',
-                  sessionId: msg.sessionId,
-                  proof,
-                }),
-              );
-            } catch {
-              finish(false, 'Erro ao assinar desafio de autenticação.');
+          const clearHandshakeTimer = () => {
+            if (handshakeTimer !== null) {
+              window.clearTimeout(handshakeTimer);
+              handshakeTimer = null;
             }
-            return;
-          }
+          };
 
-          if (msg.type === 'auth-result') {
-            if (!msg.ok) {
-              finish(false, String(msg.error || 'Senha incorreta.'));
+          const cleanupAttemptSocket = () => {
+            if (viewerFallbackTimerRef.current !== null) {
+              window.clearTimeout(viewerFallbackTimerRef.current);
+              viewerFallbackTimerRef.current = null;
+            }
+            if (viewerDisconnectTimerRef.current !== null) {
+              window.clearTimeout(viewerDisconnectTimerRef.current);
+              viewerDisconnectTimerRef.current = null;
+            }
+            if (viewerWsRef.current === ws) {
+              viewerWsRef.current = null;
+            }
+            const dc = viewerDcRef.current;
+            const pc = viewerPcRef.current;
+            viewerDcRef.current = null;
+            viewerPcRef.current = null;
+            viewerSessionIdRef.current = null;
+            viewerFallbackActiveRef.current = false;
+            viewerHasFrameRef.current = false;
+            lastViewerFallbackFrameRef.current = null;
+            try {
+              dc?.close();
+            } catch {}
+            try {
+              pc?.close();
+            } catch {}
+            try {
+              ws.close();
+            } catch {}
+          };
+
+          const settle = (result: AttemptResult) => {
+            if (settled) return;
+            settled = true;
+            clearHandshakeTimer();
+            viewerCancelPendingRef.current = null;
+            if (!result.ok && !result.cancelled) {
+              cleanupAttemptSocket();
+            }
+            resolve(result);
+          };
+
+          viewerCancelPendingRef.current = () => {
+            settle({ ok: false, offline: false, cancelled: true, error: '' });
+          };
+
+          const applyControlMeta = (data: {
+            type?: string;
+            displays?: RemoteDisplayInfo[];
+            activeSourceId?: string;
+            independentCursor?: boolean;
+            independent?: boolean;
+            url?: string;
+          }) => {
+            if (data.type === 'transport-webrtc') {
+              viewerFallbackActiveRef.current = false;
+              setViewerSession((prev) =>
+                prev ? { ...prev, transport: 'webrtc' } : prev,
+              );
               return;
             }
-            setViewerSession((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    status: 'negotiating',
-                    statusMessage: 'Autenticado! Iniciando transmissão de tela...',
-                  }
-                : prev,
-            );
-            return;
-          }
-
-          if (msg.type === 'rtc-offer' && msg.sdp) {
-            const pc = new RTCPeerConnection({ iceServers });
-            viewerPcRef.current = pc;
-
-            pc.onicecandidate = (e) => {
-              if (!e.candidate) return;
-              const cand = e.candidate.toJSON();
-              if (!answerSent) {
-                pendingLocalIce.push(cand);
-                return;
-              }
-              if (
-                ws.readyState === WebSocket.OPEN &&
-                viewerSessionIdRef.current
-              ) {
-                ws.send(
-                  JSON.stringify({
-                    type: 'rtc-ice',
-                    sessionId: viewerSessionIdRef.current,
-                    candidate: cand,
-                  }),
-                );
-              }
-            };
-
-            pc.ontrack = (e) => {
-              const mediaStream = e.streams?.[0];
-              if (mediaStream) {
-                setViewerSession((prev) =>
-                  prev
-                    ? {
-                        ...prev,
-                        status: viewerHasFrameRef.current
-                          ? 'connected'
-                          : 'negotiating',
-                        statusMessage: viewerHasFrameRef.current
-                          ? undefined
-                          : 'Conectando vídeo (P2P)...',
-                        stream: mediaStream,
-                      }
-                    : prev,
-                );
-                finish(true);
-              }
-            };
-
-            pc.ondatachannel = (e) => {
-              const dc = e.channel;
-              viewerDcRef.current = dc;
-              dc.onmessage = (dcEv) => {
-                try {
-                  const data = JSON.parse(String(dcEv.data)) as {
-                    type?: string;
-                    displays?: RemoteDisplayInfo[];
-                    activeSourceId?: string;
-                    independentCursor?: boolean;
-                    independent?: boolean;
-                    url?: string;
-                  };
-                  applyControlMeta(data);
-                } catch {}
-              };
-            };
-
-            const handleViewerWebRtcHealth = () => {
-              if (viewerPcRef.current !== pc) return;
-              const connState = pc.connectionState;
-              const iceState = pc.iceConnectionState;
-
-              if (
-                connState === 'connected' ||
-                iceState === 'connected' ||
-                iceState === 'completed'
-              ) {
-                if (viewerDisconnectTimerRef.current !== null) {
-                  window.clearTimeout(viewerDisconnectTimerRef.current);
-                  viewerDisconnectTimerRef.current = null;
-                }
-                return;
-              }
-
-              if (connState === 'failed' || iceState === 'failed') {
-                if (ws.readyState === WebSocket.OPEN) {
-                  requestViewerWsFallback();
-                } else {
-                  disconnectViewer('Conexão remota encerrada.');
-                }
-                return;
-              }
-
-              if (connState === 'disconnected' || iceState === 'disconnected') {
-                if (viewerFallbackActiveRef.current) return;
-                if (viewerDisconnectTimerRef.current === null) {
-                  viewerDisconnectTimerRef.current = window.setTimeout(() => {
-                    viewerDisconnectTimerRef.current = null;
-                    if (viewerPcRef.current !== pc) return;
-                    if (
-                      pc.connectionState !== 'connected' &&
-                      pc.iceConnectionState !== 'connected' &&
-                      pc.iceConnectionState !== 'completed'
-                    ) {
-                      if (ws.readyState === WebSocket.OPEN) {
-                        requestViewerWsFallback();
-                      } else {
-                        disconnectViewer('Conexão remota encerrada.');
-                      }
+            if (data.type === 'displays' && Array.isArray(data.displays)) {
+              const activeObj = data.displays.find(
+                (d) => d.sourceId === data.activeSourceId,
+              );
+              setViewerSession((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      displays: data.displays ?? [],
+                      activeSourceId: data.activeSourceId ?? '',
+                      ...(typeof data.independentCursor === 'boolean'
+                        ? { independentCursor: data.independentCursor }
+                        : {}),
+                      parallelUrl: activeObj?.url || prev.parallelUrl,
                     }
-                  }, WEBRTC_DISCONNECT_GRACE_MS);
-                }
-              }
-            };
-
-            pc.onconnectionstatechange = handleViewerWebRtcHealth;
-            pc.oniceconnectionstatechange = handleViewerWebRtcHealth;
-
-            await pc.setRemoteDescription(
-              new RTCSessionDescription(msg.sdp as RTCSessionDescriptionInit),
-            );
-            remoteDescSet = true;
-
-            while (pendingRemoteIce.length > 0) {
-              const cand = pendingRemoteIce.shift();
-              if (cand) {
-                try {
-                  await pc.addIceCandidate(new RTCIceCandidate(cand));
-                } catch {}
-              }
+                  : prev,
+              );
+            } else if (
+              data.type === 'cursor-mode' &&
+              typeof data.independent === 'boolean'
+            ) {
+              setViewerSession((prev) =>
+                prev
+                  ? { ...prev, independentCursor: Boolean(data.independent) }
+                  : prev,
+              );
+            } else if (
+              data.type === 'parallel-meta' &&
+              typeof data.url === 'string'
+            ) {
+              setViewerSession((prev) =>
+                prev ? { ...prev, parallelUrl: data.url ?? '' } : prev,
+              );
             }
+          };
 
-            const answer = await pc.createAnswer();
-            answer.sdp = boostVideoSdpForHd(answer.sdp);
-            await pc.setLocalDescription(answer);
-            ws.send(
-              JSON.stringify({
-                type: 'rtc-answer',
-                sessionId: viewerSessionIdRef.current,
-                sdp: pc.localDescription,
-              }),
-            );
-            answerSent = true;
-
-            while (pendingLocalIce.length > 0) {
-              const cand = pendingLocalIce.shift();
-              if (
-                cand &&
-                ws.readyState === WebSocket.OPEN &&
-                viewerSessionIdRef.current
-              ) {
+          const requestViewerWsFallback = () => {
+            if (viewerFallbackActiveRef.current) return;
+            if (
+              ws.readyState === WebSocket.OPEN &&
+              viewerSessionIdRef.current
+            ) {
+              setViewerSession((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      statusMessage:
+                        'Conexão direta bloqueada pela rede — ativando modo Relay automático...',
+                    }
+                  : prev,
+              );
+              try {
                 ws.send(
                   JSON.stringify({
-                    type: 'rtc-ice',
+                    type: 'relay-fallback-request',
                     sessionId: viewerSessionIdRef.current,
-                    candidate: cand,
                   }),
-                );
-              }
-            }
-
-            // If no real video frame arrives within timeout, automatically ask host for WSS Relay fallback
-            viewerFallbackTimerRef.current = window.setTimeout(() => {
-              viewerFallbackTimerRef.current = null;
-              if (!viewerHasFrameRef.current && viewerWsRef.current === ws) {
-                requestViewerWsFallback();
-              }
-            }, VIEWER_ICE_FALLBACK_TIMEOUT_MS);
-
-            return;
-          }
-
-          if (msg.type === 'rtc-ice' && msg.candidate) {
-            const candInit = msg.candidate as RTCIceCandidateInit;
-            if (!viewerPcRef.current || !remoteDescSet) {
-              pendingRemoteIce.push(candInit);
-            } else {
-              try {
-                await viewerPcRef.current.addIceCandidate(
-                  new RTCIceCandidate(candInit),
                 );
               } catch {}
             }
-            return;
-          }
+          };
 
-          if (msg.type === 'relay-fallback-start') {
-            viewerFallbackActiveRef.current = true;
-            setViewerSession((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    transport: 'relay',
-                    statusMessage: viewerHasFrameRef.current
-                      ? undefined
-                      : 'Modo Relay ativo — recebendo imagem...',
-                  }
-                : prev,
+          ws.onopen = () => {
+            if (viewerWsRef.current !== ws) return;
+            ws.send(
+              JSON.stringify({
+                type: 'controller-connect',
+                deviceId: cleanId,
+                controllerLabel: remoteState.deviceName || 'NavEasy',
+              }),
             );
-            finish(true);
-            return;
-          }
+          };
 
-          if (
-            msg.type === 'relay-frame' &&
-            typeof msg.jpeg === 'string' &&
-            typeof msg.w === 'number' &&
-            typeof msg.h === 'number'
-          ) {
-            viewerFallbackActiveRef.current = true;
-            const frame: RemoteFallbackFrame = {
-              jpeg: msg.jpeg,
-              w: msg.w,
-              h: msg.h,
-            };
-            lastViewerFallbackFrameRef.current = frame;
-            viewerFallbackHandlerRef.current?.(frame);
-            if (!viewerHasFrameRef.current) {
-              viewerHasFrameRef.current = true;
-              if (viewerFallbackTimerRef.current !== null) {
-                window.clearTimeout(viewerFallbackTimerRef.current);
-                viewerFallbackTimerRef.current = null;
+          ws.onmessage = async (ev) => {
+            if (viewerWsRef.current !== ws) return;
+            let msg: Record<string, unknown>;
+            try {
+              msg = JSON.parse(String(ev.data)) as Record<string, unknown>;
+            } catch {
+              return;
+            }
+
+            if (msg.type === 'error') {
+              const errText = String(msg.message || 'Computador indisponível.');
+              settle({
+                ok: false,
+                offline: isHostOfflineErrorMessage(errText),
+                error: errText,
+              });
+              return;
+            }
+
+            if (msg.type === 'auth-challenge' && typeof msg.sessionId === 'string') {
+              clearHandshakeTimer();
+              viewerSessionIdRef.current = msg.sessionId;
+              setViewerSession((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      hostName: String(msg.hostName || prev.deviceId),
+                      status: 'authenticating',
+                      statusMessage: 'Autenticando senha pessoal...',
+                    }
+                  : prev,
+              );
+              try {
+                const proof = await computeWebCryptoProof(
+                  params.password,
+                  String(msg.salt || ''),
+                  Number(msg.iterations || 120000),
+                  String(msg.nonce || ''),
+                );
+                if (viewerWsRef.current !== ws || ws.readyState !== WebSocket.OPEN) {
+                  return;
+                }
+                ws.send(
+                  JSON.stringify({
+                    type: 'auth-response',
+                    sessionId: msg.sessionId,
+                    proof,
+                  }),
+                );
+              } catch {
+                settle({
+                  ok: false,
+                  offline: false,
+                  error: 'Erro ao assinar desafio de autenticação.',
+                });
+              }
+              return;
+            }
+
+            if (msg.type === 'auth-result') {
+              if (!msg.ok) {
+                settle({
+                  ok: false,
+                  offline: false,
+                  error: String(msg.error || 'Senha incorreta.'),
+                });
+                return;
               }
               setViewerSession((prev) =>
                 prev
                   ? {
                       ...prev,
-                      status: 'connected',
-                      transport: 'relay',
-                      statusMessage: undefined,
+                      status: 'negotiating',
+                      statusMessage: 'Autenticado! Iniciando transmissão de tela...',
                     }
                   : prev,
               );
-              finish(true);
+              return;
             }
+
+            if (msg.type === 'rtc-offer' && msg.sdp) {
+              const pc = new RTCPeerConnection({ iceServers });
+              viewerPcRef.current = pc;
+
+              pc.onicecandidate = (e) => {
+                if (!e.candidate) return;
+                const cand = e.candidate.toJSON();
+                if (!answerSent) {
+                  pendingLocalIce.push(cand);
+                  return;
+                }
+                if (
+                  ws.readyState === WebSocket.OPEN &&
+                  viewerSessionIdRef.current
+                ) {
+                  ws.send(
+                    JSON.stringify({
+                      type: 'rtc-ice',
+                      sessionId: viewerSessionIdRef.current,
+                      candidate: cand,
+                    }),
+                  );
+                }
+              };
+
+              pc.ontrack = (e) => {
+                const mediaStream = e.streams?.[0];
+                if (mediaStream) {
+                  setViewerSession((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          status: viewerHasFrameRef.current
+                            ? 'connected'
+                            : 'negotiating',
+                          statusMessage: viewerHasFrameRef.current
+                            ? undefined
+                            : 'Conectando vídeo (P2P)...',
+                          stream: mediaStream,
+                        }
+                      : prev,
+                  );
+                  settle({ ok: true });
+                }
+              };
+
+              pc.ondatachannel = (e) => {
+                const dc = e.channel;
+                viewerDcRef.current = dc;
+                dc.onmessage = (dcEv) => {
+                  try {
+                    const data = JSON.parse(String(dcEv.data)) as {
+                      type?: string;
+                      displays?: RemoteDisplayInfo[];
+                      activeSourceId?: string;
+                      independentCursor?: boolean;
+                      independent?: boolean;
+                      url?: string;
+                    };
+                    applyControlMeta(data);
+                  } catch {}
+                };
+              };
+
+              const handleViewerWebRtcHealth = () => {
+                if (viewerPcRef.current !== pc) return;
+                const connState = pc.connectionState;
+                const iceState = pc.iceConnectionState;
+
+                if (
+                  connState === 'connected' ||
+                  iceState === 'connected' ||
+                  iceState === 'completed'
+                ) {
+                  if (viewerDisconnectTimerRef.current !== null) {
+                    window.clearTimeout(viewerDisconnectTimerRef.current);
+                    viewerDisconnectTimerRef.current = null;
+                  }
+                  return;
+                }
+
+                if (connState === 'failed' || iceState === 'failed') {
+                  if (ws.readyState === WebSocket.OPEN) {
+                    requestViewerWsFallback();
+                  } else {
+                    disconnectViewer('Conexão remota encerrada.');
+                  }
+                  return;
+                }
+
+                if (connState === 'disconnected' || iceState === 'disconnected') {
+                  if (viewerFallbackActiveRef.current) return;
+                  if (viewerDisconnectTimerRef.current === null) {
+                    viewerDisconnectTimerRef.current = window.setTimeout(() => {
+                      viewerDisconnectTimerRef.current = null;
+                      if (viewerPcRef.current !== pc) return;
+                      if (
+                        pc.connectionState !== 'connected' &&
+                        pc.iceConnectionState !== 'connected' &&
+                        pc.iceConnectionState !== 'completed'
+                      ) {
+                        if (ws.readyState === WebSocket.OPEN) {
+                          requestViewerWsFallback();
+                        } else {
+                          disconnectViewer('Conexão remota encerrada.');
+                        }
+                      }
+                    }, WEBRTC_DISCONNECT_GRACE_MS);
+                  }
+                }
+              };
+
+              pc.onconnectionstatechange = handleViewerWebRtcHealth;
+              pc.oniceconnectionstatechange = handleViewerWebRtcHealth;
+
+              await pc.setRemoteDescription(
+                new RTCSessionDescription(msg.sdp as RTCSessionDescriptionInit),
+              );
+              remoteDescSet = true;
+
+              while (pendingRemoteIce.length > 0) {
+                const cand = pendingRemoteIce.shift();
+                if (cand) {
+                  try {
+                    await pc.addIceCandidate(new RTCIceCandidate(cand));
+                  } catch {}
+                }
+              }
+
+              const answer = await pc.createAnswer();
+              answer.sdp = boostVideoSdpForHd(answer.sdp);
+              await pc.setLocalDescription(answer);
+              if (viewerWsRef.current !== ws || ws.readyState !== WebSocket.OPEN) {
+                return;
+              }
+              ws.send(
+                JSON.stringify({
+                  type: 'rtc-answer',
+                  sessionId: viewerSessionIdRef.current,
+                  sdp: pc.localDescription,
+                }),
+              );
+              answerSent = true;
+
+              while (pendingLocalIce.length > 0) {
+                const cand = pendingLocalIce.shift();
+                if (
+                  cand &&
+                  ws.readyState === WebSocket.OPEN &&
+                  viewerSessionIdRef.current
+                ) {
+                  ws.send(
+                    JSON.stringify({
+                      type: 'rtc-ice',
+                      sessionId: viewerSessionIdRef.current,
+                      candidate: cand,
+                    }),
+                  );
+                }
+              }
+
+              // If no real video frame arrives within timeout, automatically ask host for WSS Relay fallback
+              viewerFallbackTimerRef.current = window.setTimeout(() => {
+                viewerFallbackTimerRef.current = null;
+                if (!viewerHasFrameRef.current && viewerWsRef.current === ws) {
+                  requestViewerWsFallback();
+                }
+              }, VIEWER_ICE_FALLBACK_TIMEOUT_MS);
+
+              return;
+            }
+
+            if (msg.type === 'rtc-ice' && msg.candidate) {
+              const candInit = msg.candidate as RTCIceCandidateInit;
+              if (!viewerPcRef.current || !remoteDescSet) {
+                pendingRemoteIce.push(candInit);
+              } else {
+                try {
+                  await viewerPcRef.current.addIceCandidate(
+                    new RTCIceCandidate(candInit),
+                  );
+                } catch {}
+              }
+              return;
+            }
+
+            if (msg.type === 'relay-fallback-start') {
+              viewerFallbackActiveRef.current = true;
+              setViewerSession((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      transport: 'relay',
+                      statusMessage: viewerHasFrameRef.current
+                        ? undefined
+                        : 'Modo Relay ativo — recebendo imagem...',
+                    }
+                  : prev,
+              );
+              settle({ ok: true });
+              return;
+            }
+
             if (
-              typeof msg.seq === 'number' &&
-              ws.readyState === WebSocket.OPEN &&
-              viewerSessionIdRef.current
+              msg.type === 'relay-frame' &&
+              typeof msg.jpeg === 'string' &&
+              typeof msg.w === 'number' &&
+              typeof msg.h === 'number'
             ) {
-              try {
-                ws.send(
-                  JSON.stringify({
-                    type: 'relay-frame-ack',
-                    sessionId: viewerSessionIdRef.current,
-                    seq: msg.seq,
-                  }),
+              viewerFallbackActiveRef.current = true;
+              const frame: RemoteFallbackFrame = {
+                jpeg: msg.jpeg,
+                w: msg.w,
+                h: msg.h,
+              };
+              lastViewerFallbackFrameRef.current = frame;
+              viewerFallbackHandlerRef.current?.(frame);
+              if (!viewerHasFrameRef.current) {
+                viewerHasFrameRef.current = true;
+                if (viewerFallbackTimerRef.current !== null) {
+                  window.clearTimeout(viewerFallbackTimerRef.current);
+                  viewerFallbackTimerRef.current = null;
+                }
+                setViewerSession((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        status: 'connected',
+                        transport: 'relay',
+                        statusMessage: undefined,
+                      }
+                    : prev,
                 );
-              } catch {}
+                settle({ ok: true });
+              }
+              if (
+                typeof msg.seq === 'number' &&
+                ws.readyState === WebSocket.OPEN &&
+                viewerSessionIdRef.current
+              ) {
+                try {
+                  ws.send(
+                    JSON.stringify({
+                      type: 'relay-frame-ack',
+                      sessionId: viewerSessionIdRef.current,
+                      seq: msg.seq,
+                    }),
+                  );
+                } catch {}
+              }
+              return;
             }
-            return;
-          }
 
-          if (
-            msg.type === 'relay-meta' &&
-            msg.payload &&
-            typeof msg.payload === 'object'
-          ) {
-            applyControlMeta(
-              msg.payload as {
-                type?: string;
-                displays?: RemoteDisplayInfo[];
-                activeSourceId?: string;
-                independentCursor?: boolean;
-                independent?: boolean;
-                url?: string;
-              },
-            );
-            return;
-          }
+            if (
+              msg.type === 'relay-meta' &&
+              msg.payload &&
+              typeof msg.payload === 'object'
+            ) {
+              applyControlMeta(
+                msg.payload as {
+                  type?: string;
+                  displays?: RemoteDisplayInfo[];
+                  activeSourceId?: string;
+                  independentCursor?: boolean;
+                  independent?: boolean;
+                  url?: string;
+                },
+              );
+              return;
+            }
 
-          if (msg.type === 'session-end') {
-            disconnectViewer(String(msg.reason || 'Sessão encerrada.'));
-          }
-        };
+            if (msg.type === 'session-end') {
+              const reason = String(msg.reason || 'Sessão encerrada.');
+              if (!settled) {
+                settle({ ok: false, offline: false, error: reason });
+              } else {
+                disconnectViewer(reason);
+              }
+            }
+          };
 
-        ws.onerror = () =>
-          finish(false, 'Não foi possível alcançar o servidor relay.');
-        ws.onclose = () => {
-          if (viewerWsRef.current !== ws) return;
-          if (!settled) {
-            finish(false, 'Conexão fechada antes de completar.');
-          } else {
-            disconnectViewer('Conexão com o servidor relay encerrada.');
-          }
-        };
-      });
+          ws.onerror = () =>
+            settle({
+              ok: false,
+              offline: false,
+              error: 'Não foi possível alcançar o servidor relay.',
+            });
+          ws.onclose = () => {
+            if (viewerWsRef.current !== ws) return;
+            if (!settled) {
+              settle({
+                ok: false,
+                offline: false,
+                error: 'Conexão fechada antes de completar.',
+              });
+            } else {
+              disconnectViewer('Conexão com o servidor relay encerrada.');
+            }
+          };
+        });
+      };
+
+      let primaryOfflineError: string | null = null;
+      for (let idx = 0; idx < relayCandidates.length; idx += 1) {
+        const candidateRelay = relayCandidates[idx];
+        const isFallback = idx > 0;
+        const result = await attemptRelay(candidateRelay, isFallback);
+        if (result.ok) {
+          return true;
+        }
+        if (result.cancelled || viewerConnectSeqRef.current !== mySeq) {
+          return false;
+        }
+        if (result.offline && idx + 1 < relayCandidates.length) {
+          primaryOfflineError = result.error;
+          continue;
+        }
+        const finalError =
+          isFallback && primaryOfflineError
+            ? `${primaryOfflineError} Verifique se o NavEasy está aberto no PC remoto usando o mesmo Servidor Relay.`
+            : result.offline
+              ? `${result.error} Verifique se o PC remoto está usando o mesmo Servidor Relay.`
+              : result.error || 'Falha na conexão remota.';
+        disconnectViewer(finalError);
+        return false;
+      }
+
+      disconnectViewer(
+        primaryOfflineError || 'Este computador está offline ou com o Acesso Remoto desligado.',
+      );
+      return false;
     },
     [disconnectViewer, remoteState.deviceName],
   );

@@ -86,7 +86,11 @@ import { CdpNetworkManager } from './cdpNetwork';
 import { LocalLanRelayServer } from './localRelay';
 import { MockEngine } from './mockEngine';
 import { RemoteCursorOverlay } from './remoteCursorOverlay';
-import { RemoteManager } from './remoteManager';
+import {
+  DEFAULT_REMOTE_RELAY_URL,
+  LEGACY_REMOTE_RELAY_URLS,
+  RemoteManager,
+} from './remoteManager';
 import {
   isParallelSourceId,
   RemoteParallelSurfaceManager,
@@ -142,8 +146,6 @@ let appUpdateManager: AppUpdateManager | null = null;
 let cachedRemoteDisplays: RemoteDisplayInfo[] = [];
 const openWebAppWindows = new Map<string, BrowserWindow>();
 let cleanupListeners: Array<() => void> = [];
-
-const DEFAULT_REMOTE_RELAY_URL = 'https://relay-production-03c9d334.up.railway.app';
 
 const INITIAL_VIEWPORT_WAIT_MS = 3000;
 const SPLASH_WATCHDOG_MS = 5800;
@@ -596,6 +598,7 @@ function ensureRemoteManager(): RemoteManager {
     remoteManager = new RemoteManager({
       storagePath,
       defaultRelayUrl: DEFAULT_REMOTE_RELAY_URL,
+      deprecatedRelayUrls: LEGACY_REMOTE_RELAY_URLS,
     });
   }
   return remoteManager;
