@@ -46,12 +46,12 @@ const DEFAULT_ICE_SERVERS: RTCIceServer[] = [
   },
 ];
 
-const HOST_ICE_FALLBACK_TIMEOUT_MS = 7000;
-const VIEWER_ICE_FALLBACK_TIMEOUT_MS = 7500;
+const HOST_ICE_FALLBACK_TIMEOUT_MS = 12000;
+const VIEWER_ICE_FALLBACK_TIMEOUT_MS = 13000;
 const WEBRTC_DISCONNECT_GRACE_MS = 6000;
-const FALLBACK_FRAME_INTERVAL_MS = 85; // ~12 FPS smooth WSS fallback
-const FALLBACK_MAX_WIDTH = 1280;
-const FALLBACK_JPEG_QUALITY = 0.62;
+const FALLBACK_FRAME_INTERVAL_MS = 60; // ~16 FPS emergency fallback
+const FALLBACK_MAX_WIDTH = 1600;
+const FALLBACK_JPEG_QUALITY = 0.78;
 
 function httpToWsBase(httpUrl: string): string {
   const clean = httpUrl.trim().replace(/\/+$/, '');
@@ -153,6 +153,62 @@ async function captureDesktopDisplayStream(
     } catch {}
   }
   return stream;
+}
+
+function boostVideoSdpForHd(sdp?: string): string | undefined {
+  if (!sdp) return sdp;
+  const lines = sdp.split('\r\n');
+  const out: string[] = [];
+  let inVideo = false;
+  for (const line of lines) {
+    if (line.startsWith('m=video ')) {
+      inVideo = true;
+      out.push(line);
+      continue;
+    }
+    if (line.startsWith('m=')) {
+      inVideo = false;
+      out.push(line);
+      continue;
+    }
+    if (inVideo && line.startsWith('c=IN ')) {
+      out.push(line);
+      out.push('b=AS:8000');
+      continue;
+    }
+    if (
+      inVideo &&
+      line.startsWith('a=fmtp:') &&
+      !line.includes('x-google-start-bitrate')
+    ) {
+      out.push(
+        `${line};x-google-min-bitrate=1500;x-google-start-bitrate=3500;x-google-max-bitrate=8000`,
+      );
+      continue;
+    }
+    out.push(line);
+  }
+  return out.join('\r\n');
+}
+
+function tuneVideoSenderForHd(pc: RTCPeerConnection): void {
+  const sender = pc
+    .getSenders()
+    .find((s) => s.track && s.track.kind === 'video');
+  if (!sender || typeof sender.getParameters !== 'function') return;
+  try {
+    const params = sender.getParameters();
+    if (!params.encodings || params.encodings.length === 0) {
+      params.encodings = [{}];
+    }
+    params.encodings[0].maxBitrate = 8_000_000;
+    params.encodings[0].maxFramerate = 30;
+    params.encodings[0].scaleResolutionDownBy = 1;
+    (
+      params as RTCRtpSendParameters & { degradationPreference?: string }
+    ).degradationPreference = 'maintain-resolution';
+    void sender.setParameters(params).catch(() => {});
+  } catch {}
 }
 
 interface ActiveHostPeer {
@@ -516,9 +572,9 @@ export function useRemoteAccess(options: {
           return;
         }
         // Backpressure guards: never flood slow 4G/relay links
-        if (peerRecord.ws.bufferedAmount > 256 * 1024) return;
+        if (peerRecord.ws.bufferedAmount > 512 * 1024) return;
         const inFlight = peerRecord.fallbackSeq - peerRecord.fallbackAckSeq;
-        if (inFlight >= 2 && Date.now() - peerRecord.fallbackLastSentAt < 900) {
+        if (inFlight >= 4 && Date.now() - peerRecord.fallbackLastSentAt < 650) {
           return;
         }
 
@@ -689,6 +745,7 @@ export function useRemoteAccess(options: {
               peerRecord.lastParallelUrl = started.url || '';
               if (sender) {
                 await sender.replaceTrack(nextTrack).catch(() => {});
+                tuneVideoSenderForHd(peerRecord.pc);
               }
               peerRecord.stream?.getTracks().forEach((t) => t.stop());
               peerRecord.stream = nextStream;
@@ -888,6 +945,7 @@ export function useRemoteAccess(options: {
             hostPeersRef.current.set(sid, peerRecord);
 
             stream.getTracks().forEach((track) => pc.addTrack(track, stream));
+            tuneVideoSenderForHd(pc);
 
             const dc = pc.createDataChannel('control', { ordered: true });
             peerRecord.dc = dc;
@@ -905,6 +963,17 @@ export function useRemoteAccess(options: {
                 try {
                   dc.send(JSON.stringify({ type: 'transport-webrtc' }));
                 } catch {}
+                if (ws.readyState === WebSocket.OPEN) {
+                  try {
+                    ws.send(
+                      JSON.stringify({
+                        type: 'relay-meta',
+                        sessionId: sid,
+                        payload: { type: 'transport-webrtc' },
+                      }),
+                    );
+                  } catch {}
+                }
               }
               sendHostMeta(peerRecord, {
                 type: 'displays',
@@ -952,6 +1021,7 @@ export function useRemoteAccess(options: {
                 iceState === 'connected' ||
                 iceState === 'completed'
               ) {
+                tuneVideoSenderForHd(pc);
                 if (peerRecord.disconnectTimer !== null) {
                   window.clearTimeout(peerRecord.disconnectTimer);
                   peerRecord.disconnectTimer = null;
@@ -960,17 +1030,26 @@ export function useRemoteAccess(options: {
                   window.clearTimeout(peerRecord.iceFallbackTimer);
                   peerRecord.iceFallbackTimer = null;
                 }
-                if (
-                  peerRecord.wsFallbackActive &&
-                  connState === 'connected' &&
-                  peerRecord.dc?.readyState === 'open'
-                ) {
+                if (peerRecord.wsFallbackActive && connState === 'connected') {
                   stopPeerFallbackLoop(peerRecord);
-                  try {
-                    peerRecord.dc.send(
-                      JSON.stringify({ type: 'transport-webrtc' }),
-                    );
-                  } catch {}
+                  if (peerRecord.dc?.readyState === 'open') {
+                    try {
+                      peerRecord.dc.send(
+                        JSON.stringify({ type: 'transport-webrtc' }),
+                      );
+                    } catch {}
+                  }
+                  if (ws.readyState === WebSocket.OPEN) {
+                    try {
+                      ws.send(
+                        JSON.stringify({
+                          type: 'relay-meta',
+                          sessionId: sid,
+                          payload: { type: 'transport-webrtc' },
+                        }),
+                      );
+                    } catch {}
+                  }
                 }
                 return;
               }
@@ -1015,6 +1094,7 @@ export function useRemoteAccess(options: {
             pc.oniceconnectionstatechange = handleWebRtcHealthChange;
 
             const offer = await pc.createOffer();
+            offer.sdp = boostVideoSdpForHd(offer.sdp);
             await pc.setLocalDescription(offer);
             ws.send(
               JSON.stringify({
@@ -1615,6 +1695,7 @@ export function useRemoteAccess(options: {
             }
 
             const answer = await pc.createAnswer();
+            answer.sdp = boostVideoSdpForHd(answer.sdp);
             await pc.setLocalDescription(answer);
             ws.send(
               JSON.stringify({

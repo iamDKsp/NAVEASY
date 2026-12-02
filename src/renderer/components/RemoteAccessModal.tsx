@@ -743,8 +743,10 @@ export const RemoteViewerOverlay: React.FC<RemoteViewerOverlayProps> = ({
 
   useEffect(() => {
     const v = videoRef.current;
-    if (v && session.stream && !isRelayTransport) {
-      v.srcObject = session.stream;
+    if (v && session.stream) {
+      if (v.srcObject !== session.stream) {
+        v.srcObject = session.stream;
+      }
       void v.play().catch(() => {});
       stageRef.current?.focus();
     }
@@ -1085,7 +1087,9 @@ export const RemoteViewerOverlay: React.FC<RemoteViewerOverlayProps> = ({
             });
           }}
           className={`h-full w-full select-none object-contain ${
-            !isRelayTransport && session.stream ? 'block' : 'hidden'
+            !isRelayTransport && session.stream
+              ? 'block'
+              : 'pointer-events-none absolute inset-0 opacity-0'
           }`}
         />
 

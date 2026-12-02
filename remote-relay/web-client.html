@@ -368,6 +368,13 @@
         -webkit-user-drag: none;
       }
 
+      video#remote-video.behind-canvas {
+        position: absolute;
+        inset: 0;
+        opacity: 0;
+        pointer-events: none;
+      }
+
       canvas#remote-canvas {
         display: none;
       }
@@ -740,14 +747,14 @@
         function setTransportMode(mode) {
           transportMode = mode === 'relay' ? 'relay' : 'webrtc';
           if (transportMode === 'relay') {
-            videoEl.style.display = 'none';
+            videoEl.classList.add('behind-canvas');
             canvasEl.style.display = 'block';
             transportTag.textContent = 'Relay';
             transportTag.classList.add('relay');
           } else {
             canvasEl.style.display = 'none';
-            videoEl.style.display = 'block';
-            transportTag.textContent = 'P2P';
+            videoEl.classList.remove('behind-canvas');
+            transportTag.textContent = 'HD';
             transportTag.classList.remove('relay');
           }
         }
@@ -764,9 +771,8 @@
         function applyControlMeta(data) {
           if (!data || typeof data !== 'object') return;
           if (data.type === 'transport-webrtc') {
-            if (videoEl.videoWidth > 0 && pc && pc.connectionState === 'connected') {
-              setTransportMode('webrtc');
-            }
+            setTransportMode('webrtc');
+            videoEl.play().catch(() => {});
             return;
           }
           if (data.type === 'displays' && Array.isArray(data.displays)) {
@@ -862,8 +868,41 @@
           return { x: Number(nx.toFixed(4)), y: Number(ny.toFixed(4)) };
         }
 
+        function boostVideoSdpForHd(sdp) {
+          if (!sdp) return sdp;
+          const lines = sdp.split('\r\n');
+          const out = [];
+          let inVideo = false;
+          for (const line of lines) {
+            if (line.startsWith('m=video ')) {
+              inVideo = true;
+              out.push(line);
+              continue;
+            }
+            if (line.startsWith('m=')) {
+              inVideo = false;
+              out.push(line);
+              continue;
+            }
+            if (inVideo && line.startsWith('c=IN ')) {
+              out.push(line);
+              out.push('b=AS:8000');
+              continue;
+            }
+            if (inVideo && line.startsWith('a=fmtp:') && !line.includes('x-google-start-bitrate')) {
+              out.push(line + ';x-google-min-bitrate=1500;x-google-start-bitrate=3500;x-google-max-bitrate=8000');
+              continue;
+            }
+            out.push(line);
+          }
+          return out.join('\r\n');
+        }
+
         const onVideoReadyCheck = () => {
           if (videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
+            if (transportMode === 'relay' && pc && (pc.connectionState === 'connected' || pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed')) {
+              setTransportMode('webrtc');
+            }
             markFirstFrameReady();
           }
         };
@@ -1067,6 +1106,7 @@
               }
 
               const answer = await pc.createAnswer();
+              answer.sdp = boostVideoSdpForHd(answer.sdp);
               await pc.setLocalDescription(answer);
               currentWs.send(JSON.stringify({
                 type: 'rtc-answer',
@@ -1086,13 +1126,13 @@
                 }
               }
 
-              // Automatic fallback if P2P video doesn't start within 7.5s
+              // Automatic fallback if WebRTC video doesn't start within 13s
               iceFallbackTimer = setTimeout(() => {
                 iceFallbackTimer = null;
                 if (!hasFirstFrame && ws === currentWs) {
                   requestRelayFallback();
                 }
-              }, 7500);
+              }, 13000);
               return;
             }
 
