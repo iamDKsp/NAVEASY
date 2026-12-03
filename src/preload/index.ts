@@ -223,13 +223,6 @@ const api: NavEasyApi = {
       proofHex,
       controllerLabel,
     }),
-  remoteApproveInteractive: (input) =>
-    ipcRenderer.invoke(IPC_CHANNELS.REMOTE_APPROVE_INTERACTIVE, input),
-  remoteUpdateSessionPermissions: (sessionId, patch) =>
-    ipcRenderer.invoke(IPC_CHANNELS.REMOTE_UPDATE_SESSION_PERMISSIONS, {
-      sessionId,
-      patch,
-    }),
   remoteSetSessionFlags: (sessionId, flags) =>
     ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SET_SESSION_FLAGS, {
       sessionId,

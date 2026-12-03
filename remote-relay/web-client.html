@@ -573,28 +573,24 @@
         </label>
 
         <label>
-          <span>Senha pessoal de acesso (vazio = pedir aprovação)</span>
+          <span>Senha pessoal de acesso</span>
           <input
             type="password"
             id="access-password"
-            placeholder="Digite sua senha ou peça aprovação"
+            placeholder="Digite sua senha pessoal"
             autocomplete="current-password"
+            required
           />
         </label>
 
-        <div class="btn-row">
-          <button type="submit" class="primary" id="connect-btn" style="margin-top: 0;">
-            Conectar ao PC
-          </button>
-          <button type="button" class="secondary" id="interactive-btn">
-            Pedir Aprovação
-          </button>
-        </div>
+        <button type="submit" class="primary" id="connect-btn">
+          Conectar ao PC
+        </button>
 
         <div id="status-box" class="status-box"></div>
 
         <p class="hint">
-          Acesso direto por senha ou aprovação na tela · Vídeo e comandos criptografados ponta a ponta.
+          Acesso direto sem aprovação na tela · Vídeo e comandos criptografados ponta a ponta.
         </p>
       </form>
     </main>
@@ -678,7 +674,6 @@
         const deviceIdInput = document.getElementById('device-id');
         const passwordInput = document.getElementById('access-password');
         const connectBtn = document.getElementById('connect-btn');
-        const interactiveBtn = document.getElementById('interactive-btn');
         const statusBox = document.getElementById('status-box');
         const hostTitleEl = document.getElementById('host-title');
         const displaySelect = document.getElementById('display-select');
@@ -951,7 +946,6 @@
           setStageOverlay(false);
           videoEl.srcObject = null;
           connectBtn.disabled = false;
-          interactiveBtn.disabled = false;
           connectBtn.textContent = 'Conectar ao PC';
           privacyActive = false;
           audioOn = false;
@@ -1061,11 +1055,10 @@
         videoEl.addEventListener('playing', onVideoReadyCheck);
         videoEl.addEventListener('resize', onVideoReadyCheck);
 
-        async function startConnection(deviceId, password, requestInteractive = false) {
+        async function startConnection(deviceId, password) {
           cleanupSession(false);
           connectBtn.disabled = true;
-          interactiveBtn.disabled = true;
-          connectBtn.textContent = requestInteractive ? 'Aguardando...' : 'Conectando...';
+          connectBtn.textContent = 'Conectando...';
           setStatus('info', 'Conectando ao servidor de sinalização...');
 
           let iceServers = [
@@ -1129,21 +1122,6 @@
             if (msg.type === 'auth-challenge') {
               activeSessionId = msg.sessionId;
               hostTitleEl.textContent = msg.hostName || deviceId;
-              const wantInteractive = requestInteractive || !password;
-              if (wantInteractive || msg.allowPassword === false) {
-                if (!msg.allowInteractive) {
-                  cleanupSession(true, 'Este computador exige senha pessoal (aprovação na tela desativada).');
-                  return;
-                }
-                setStatus('info', 'Aguardando aprovação na tela de ' + (msg.hostName || deviceId) + '...');
-                currentWs.send(JSON.stringify({
-                  type: 'auth-response',
-                  sessionId: activeSessionId,
-                  mode: 'interactive',
-                  controllerLabel: 'Navegador Web',
-                }));
-                return;
-              }
               setStatus('info', 'Verificando senha pessoal...');
               try {
                 const proof = await computeChallengeProof(
@@ -1389,16 +1367,11 @@
             setStatus('error', 'Informe um ID de computador válido.');
             return;
           }
-          startConnection(cleanId, pwd, !pwd);
-        });
-
-        interactiveBtn.addEventListener('click', () => {
-          const cleanId = normalizeId(deviceIdInput.value);
-          if (cleanId.length < 6) {
-            setStatus('error', 'Informe um ID de computador válido.');
+          if (!pwd) {
+            setStatus('error', 'Informe a senha pessoal.');
             return;
           }
-          startConnection(cleanId, '', true);
+          startConnection(cleanId, pwd);
         });
 
         // Mouse & Touch Control on both Video (WebRTC) and Canvas (WSS Relay Fallback)

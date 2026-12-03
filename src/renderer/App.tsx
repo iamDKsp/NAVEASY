@@ -36,10 +36,7 @@ import {
   RemoteAccessModal,
   RemoteViewerOverlay,
 } from './components/RemoteAccessModal';
-import {
-  HostActiveSessionDock,
-  IncomingRemoteRequestModal,
-} from './components/RemoteHostPanels';
+import { HostActiveSessionDock } from './components/RemoteHostPanels';
 import { TabBar } from './components/TabBar';
 import { TopBar } from './components/TopBar';
 import {
@@ -399,22 +396,14 @@ export const App: React.FC = () => {
     return nav.installUpdateAndRestart();
   }, [nav, previewUpdateState]);
 
-  // Suspend native WebContentsViews whenever the full-screen remote viewer,
-  // incoming Accept/Reject modal, or Host Session Control panel is open
+  // Suspend native WebContentsViews whenever the full-screen remote viewer
+  // or Host Active Session Chat dock is open
   useEffect(() => {
     nav.setOverlayOpen('remote-viewer', Boolean(remote.viewerSession));
     return () => {
       nav.setOverlayOpen('remote-viewer', false);
     };
   }, [nav.setOverlayOpen, remote.viewerSession]);
-
-  const hasIncomingRemoteRequest = remote.incomingRequests.length > 0;
-  useEffect(() => {
-    nav.setOverlayOpen('remote-incoming', hasIncomingRemoteRequest);
-    return () => {
-      nav.setOverlayOpen('remote-incoming', false);
-    };
-  }, [nav.setOverlayOpen, hasIncomingRemoteRequest]);
 
   const activeHostSessions = remote.remoteState.activeSessions ?? [];
   const showHostSessionDock =
@@ -1133,12 +1122,12 @@ export const App: React.FC = () => {
                             setHostSessionPanelOpen((prev) => !prev)
                           }
                           className="flex items-center gap-1.5 rounded bg-warn-bg px-1.5 py-0.5 text-warn transition hover:opacity-90"
-                          title="Abrir painel de permissões ao vivo e chat da sessão remota"
+                          title="Abrir chat e controles da sessão remota ativa"
                         >
                           <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-warn" />
                           <span>
                             Remoto: {remote.remoteState.activeSessionsCount}{' '}
-                            conectado · Painel/Chat
+                            conectado · Chat
                           </span>
                           {totalHostUnreadChat > 0 && (
                             <span className="rounded-full bg-err px-1.5 text-[9px] font-bold text-white">
@@ -1314,7 +1303,6 @@ export const App: React.FC = () => {
             onMarkChatRead={remote.markViewerChatRead}
             onSetQuality={remote.setViewerQuality}
             onToggleAudio={remote.toggleViewerAudio}
-            onToggleViewOnly={remote.toggleViewerViewOnly}
             onToggleAutoClipboard={remote.toggleViewerAutoClipboard}
             onTogglePrivacy={remote.toggleRemotePrivacy}
             onToggleBlockHostInput={remote.toggleRemoteBlockHostInput}
@@ -1338,25 +1326,11 @@ export const App: React.FC = () => {
           />
         )}
 
-        {remote.incomingRequests[0] && (
-          <IncomingRemoteRequestModal
-            request={remote.incomingRequests[0]}
-            defaultPermissions={remote.remoteState.defaultPermissions}
-            onAccept={(sid, perms) =>
-              void remote.acceptIncomingRequest(sid, perms)
-            }
-            onReject={(sid) => remote.rejectIncomingRequest(sid)}
-          />
-        )}
-
         {showHostSessionDock && (
           <HostActiveSessionDock
             sessions={activeHostSessions}
             chats={remote.hostChats}
             unreadMap={remote.hostChatUnread}
-            onUpdatePermissions={(sid, patch) =>
-              void remote.updateHostSessionPermissions(sid, patch)
-            }
             onSendChat={remote.sendHostChat}
             onMarkChatRead={remote.markHostChatRead}
             onClearWhiteboard={(sid) => remote.clearHostWhiteboard(sid)}

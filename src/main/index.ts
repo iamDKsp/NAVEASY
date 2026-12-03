@@ -39,7 +39,6 @@ import {
   validateProxyConfig,
   validateRemoteConfigUpdate,
   validateRemoteInputPayload,
-  validateRemotePermissionsPatch,
   validateRemoteSystemAction,
   validateRemoteWhiteboardStroke,
   validateRemoveCookieInput,
@@ -2741,56 +2740,6 @@ function registerIpcHandlers(): void {
     return res;
   });
 
-  handle(IPC_CHANNELS.REMOTE_APPROVE_INTERACTIVE, (rawPayload: unknown) => {
-    if (!rawPayload || typeof rawPayload !== 'object') {
-      throw new Error('Invalid interactive approval payload');
-    }
-    const rec = rawPayload as {
-      sessionId?: unknown;
-      controllerLabel?: unknown;
-      permissions?: unknown;
-    };
-    const sessionId = unwrapValidation(validateId(rec.sessionId, 'sessionId'));
-    const controllerLabel =
-      typeof rec.controllerLabel === 'string' && rec.controllerLabel.trim()
-        ? rec.controllerLabel.trim().slice(0, 48)
-        : 'Cliente Remoto';
-    const permissions = rec.permissions
-      ? unwrapValidation(validateRemotePermissionsPatch(rec.permissions))
-      : undefined;
-    const res = ensureRemoteManager().approveInteractiveSession({
-      sessionId,
-      controllerLabel,
-      permissions,
-    });
-    if (res.ok) {
-      ensureWin32Input().ensureStarted();
-      syncHostClipboardWatcher();
-    }
-    return res;
-  });
-
-  handle(
-    IPC_CHANNELS.REMOTE_UPDATE_SESSION_PERMISSIONS,
-    (rawPayload: unknown) => {
-      if (!rawPayload || typeof rawPayload !== 'object') {
-        throw new Error('Invalid session permissions payload');
-      }
-      const rec = rawPayload as { sessionId?: unknown; patch?: unknown };
-      const sessionId = unwrapValidation(validateId(rec.sessionId, 'sessionId'));
-      const patch = unwrapValidation(validateRemotePermissionsPatch(rec.patch));
-      const updated = ensureRemoteManager().updateSessionPermissions(
-        sessionId,
-        patch,
-      );
-      syncHostSecurityOverlays();
-      return {
-        ok: Boolean(updated),
-        ...(updated ? { permissions: updated } : {}),
-      };
-    },
-  );
-
   handle(IPC_CHANNELS.REMOTE_SET_SESSION_FLAGS, (rawPayload: unknown) => {
     if (!rawPayload || typeof rawPayload !== 'object') {
       throw new Error('Invalid session flags payload');
@@ -2808,9 +2757,6 @@ function registerIpcHandlers(): void {
       typeof rec.flags?.lockOnDisconnect === 'boolean'
         ? rec.flags.lockOnDisconnect
         : undefined;
-    if (lockOnDisconnect !== undefined && !rm.hasSessionPermission(sessionId, 'systemActions')) {
-      return { ok: false };
-    }
     rm.setSessionFlags(sessionId, { lockOnDisconnect });
     return { ok: true };
   });
@@ -2825,16 +2771,14 @@ function registerIpcHandlers(): void {
     ) {
       const sessionId = unwrapValidation(validateId(rawSessionId, 'sessionId'));
       const ended = rm.endSession(sessionId);
-      if (ended?.lockOnDisconnect && ended.permissions.systemActions) {
+      if (ended?.lockOnDisconnect) {
         shouldLockOnDisconnect = true;
       }
       remoteParallelSurface?.stopSessionStream(sessionId);
       remoteFileTransfer?.cleanupSession(sessionId);
     } else {
       const endedList = rm.endAllSessions();
-      shouldLockOnDisconnect = endedList.some(
-        (s) => s.lockOnDisconnect && s.permissions.systemActions,
-      );
+      shouldLockOnDisconnect = endedList.some((s) => s.lockOnDisconnect);
       remoteParallelSurface?.dispose();
       remoteParallelSurface = null;
       remoteFileTransfer?.dispose();
@@ -2861,7 +2805,7 @@ function registerIpcHandlers(): void {
       validateRemoteInputPayload(rawPayload),
     );
     const rm = ensureRemoteManager();
-    if (!rm.hasSessionPermission(sessionId, 'controlInput')) {
+    if (!rm.isSessionAuthorized(sessionId)) {
       return { ok: false };
     }
     if (isParallelSourceId(sourceId)) {
@@ -2927,7 +2871,7 @@ function registerIpcHandlers(): void {
         action?: unknown;
       };
       const sessionId = unwrapValidation(validateId(rec.sessionId, 'sessionId'));
-      if (!ensureRemoteManager().hasSessionPermission(sessionId, 'controlInput')) {
+      if (!ensureRemoteManager().isSessionAuthorized(sessionId)) {
         return { ok: false };
       }
       if (typeof rec.sourceId !== 'string' || !isParallelSourceId(rec.sourceId)) {
@@ -2958,7 +2902,7 @@ function registerIpcHandlers(): void {
     }
     const rec = rawPayload as { sessionId?: unknown; text?: unknown };
     const sessionId = unwrapValidation(validateId(rec.sessionId, 'sessionId'));
-    if (!ensureRemoteManager().hasSessionPermission(sessionId, 'clipboard')) {
+    if (!ensureRemoteManager().isSessionAuthorized(sessionId)) {
       return { ok: false };
     }
     if (typeof rec.text !== 'string' || rec.text.length > 64 * 1024) {
@@ -2971,7 +2915,7 @@ function registerIpcHandlers(): void {
 
   handle(IPC_CHANNELS.REMOTE_CLIPBOARD_READ, async (rawSessionId: unknown) => {
     const sessionId = unwrapValidation(validateId(rawSessionId, 'sessionId'));
-    if (!ensureRemoteManager().hasSessionPermission(sessionId, 'clipboard')) {
+    if (!ensureRemoteManager().isSessionAuthorized(sessionId)) {
       return { ok: false };
     }
     try {
@@ -3012,10 +2956,10 @@ function registerIpcHandlers(): void {
     const rec = rawPayload as { sessionId?: unknown; action?: unknown };
     const sessionId = unwrapValidation(validateId(rec.sessionId, 'sessionId'));
     const action = unwrapValidation(validateRemoteSystemAction(rec.action));
-    if (!ensureRemoteManager().hasSessionPermission(sessionId, 'systemActions')) {
+    if (!ensureRemoteManager().isSessionAuthorized(sessionId)) {
       return {
         ok: false,
-        error: 'Ações de sistema não estão permitidas nesta sessão.',
+        error: 'Sessão remota não autorizada.',
       };
     }
     return executeRemoteSystemAction(action, win32InputController);
@@ -3041,13 +2985,6 @@ function registerIpcHandlers(): void {
     if (!rm.isSessionAuthorized(sessionId)) {
       return { ok: false, enabled: false, error: 'Sessão não autorizada.' };
     }
-    if (enabled && !rm.hasSessionPermission(sessionId, 'privacyScreen')) {
-      return {
-        ok: false,
-        enabled: false,
-        error: 'Modo Privacidade não está permitido nesta sessão.',
-      };
-    }
     rm.setSessionFlags(sessionId, { privacyActive: enabled });
     syncHostSecurityOverlays();
     return { ok: true, enabled: ensureRemotePrivacyOverlay().isActive() };
@@ -3063,13 +3000,6 @@ function registerIpcHandlers(): void {
     const rm = ensureRemoteManager();
     if (!rm.isSessionAuthorized(sessionId)) {
       return { ok: false, blocked: false, error: 'Sessão não autorizada.' };
-    }
-    if (blocked && !rm.hasSessionPermission(sessionId, 'blockHostInput')) {
-      return {
-        ok: false,
-        blocked: false,
-        error: 'Bloqueio de entrada local não está permitido nesta sessão.',
-      };
     }
     rm.setSessionFlags(sessionId, { hostInputBlocked: blocked });
     syncHostSecurityOverlays();
@@ -3115,7 +3045,7 @@ function registerIpcHandlers(): void {
     }
     const rec = rawPayload as { sessionId?: unknown; dirPath?: unknown };
     const sessionId = unwrapValidation(validateId(rec.sessionId, 'sessionId'));
-    if (!ensureRemoteManager().hasSessionPermission(sessionId, 'fileTransfer')) {
+    if (!ensureRemoteManager().isSessionAuthorized(sessionId)) {
       return {
         ok: false,
         path: '',
@@ -3123,7 +3053,7 @@ function registerIpcHandlers(): void {
         entries: [],
         roots: [],
         shortcuts: [],
-        error: 'Transferência de arquivos não permitida nesta sessão.',
+        error: 'Sessão remota não autorizada.',
       };
     }
     const dirPath =
@@ -3141,8 +3071,8 @@ function registerIpcHandlers(): void {
       name?: unknown;
     };
     const sessionId = unwrapValidation(validateId(rec.sessionId, 'sessionId'));
-    if (!ensureRemoteManager().hasSessionPermission(sessionId, 'fileTransfer')) {
-      return { ok: false, error: 'Transferência de arquivos não permitida.' };
+    if (!ensureRemoteManager().isSessionAuthorized(sessionId)) {
+      return { ok: false, error: 'Sessão remota não autorizada.' };
     }
     if (typeof rec.parentPath !== 'string' || typeof rec.name !== 'string') {
       return { ok: false, error: 'Parâmetros inválidos.' };
@@ -3164,8 +3094,8 @@ function registerIpcHandlers(): void {
       length?: unknown;
     };
     const sessionId = unwrapValidation(validateId(rec.sessionId, 'sessionId'));
-    if (!ensureRemoteManager().hasSessionPermission(sessionId, 'fileTransfer')) {
-      return { ok: false, error: 'Transferência de arquivos não permitida.' };
+    if (!ensureRemoteManager().isSessionAuthorized(sessionId)) {
+      return { ok: false, error: 'Sessão remota não autorizada.' };
     }
     if (
       typeof rec.filePath !== 'string' ||
@@ -3197,8 +3127,8 @@ function registerIpcHandlers(): void {
     };
     const sessionId = unwrapValidation(validateId(rec.sessionId, 'sessionId'));
     const transferId = unwrapValidation(validateId(rec.transferId, 'transferId'));
-    if (!ensureRemoteManager().hasSessionPermission(sessionId, 'fileTransfer')) {
-      return { ok: false, error: 'Transferência de arquivos não permitida.' };
+    if (!ensureRemoteManager().isSessionAuthorized(sessionId)) {
+      return { ok: false, error: 'Sessão remota não autorizada.' };
     }
     if (
       typeof rec.targetDir !== 'string' ||

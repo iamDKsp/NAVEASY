@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  AlertCircle,
   ArrowUp,
   Check,
   Download,
@@ -18,7 +17,6 @@ import type { RemoteTransferItem } from '../hooks/useRemoteAccess';
 import { formatFileSize } from '../utils/remoteHelpers';
 
 export interface RemoteFileTransferDrawerProps {
-  permitted: boolean;
   fileList: RemoteFileListResult | null;
   loading: boolean;
   transfers: RemoteTransferItem[];
@@ -36,7 +34,6 @@ export interface RemoteFileTransferDrawerProps {
 export const RemoteFileTransferDrawer: React.FC<
   RemoteFileTransferDrawerProps
 > = ({
-  permitted,
   fileList,
   loading,
   transfers,
@@ -54,10 +51,10 @@ export const RemoteFileTransferDrawer: React.FC<
   const [dragActive, setDragActive] = useState(false);
 
   useEffect(() => {
-    if (permitted && !fileList && !loading) {
+    if (!fileList && !loading) {
       onRefresh();
     }
-  }, [permitted, fileList, loading, onRefresh]);
+  }, [fileList, loading, onRefresh]);
 
   const handleCreateFolderSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -76,7 +73,6 @@ export const RemoteFileTransferDrawer: React.FC<
     e.preventDefault();
     e.stopPropagation();
     setDragActive(false);
-    if (!permitted) return;
     const dropped = Array.from(e.dataTransfer.files || []);
     if (dropped.length > 0) {
       onUploadFiles(dropped, fileList?.path);
@@ -88,7 +84,7 @@ export const RemoteFileTransferDrawer: React.FC<
       className="flex h-full w-96 shrink-0 flex-col border-l border-line bg-surface text-xs"
       onDragOver={(e) => {
         e.preventDefault();
-        if (permitted) setDragActive(true);
+        setDragActive(true);
       }}
       onDragLeave={(e) => {
         if (e.currentTarget === e.target) setDragActive(false);
@@ -102,40 +98,36 @@ export const RemoteFileTransferDrawer: React.FC<
           <span>Transferência de Arquivos</span>
         </div>
         <div className="flex items-center gap-1">
-          {permitted && (
-            <>
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="flex items-center gap-1 rounded-md bg-accent px-2 py-1 text-[11px] font-semibold text-accent-fg transition hover:bg-accent-hover"
-                title="Enviar arquivos deste PC para o PC remoto"
-              >
-                <Upload className="h-3 w-3" />
-                Enviar
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setCreatingFolder((v) => !v);
-                  setFolderError(null);
-                }}
-                className="flex h-6 w-6 items-center justify-center rounded-md border border-line bg-canvas text-ink-secondary hover:bg-elevated hover:text-ink"
-                title="Nova pasta no PC remoto"
-              >
-                <FolderPlus className="h-3 w-3" />
-              </button>
-              <button
-                type="button"
-                onClick={() => onRefresh(fileList?.path)}
-                className="flex h-6 w-6 items-center justify-center rounded-md border border-line bg-canvas text-ink-secondary hover:bg-elevated hover:text-ink"
-                title="Atualizar pasta"
-              >
-                <RefreshCw
-                  className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`}
-                />
-              </button>
-            </>
-          )}
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            className="flex items-center gap-1 rounded-md bg-accent px-2 py-1 text-[11px] font-semibold text-accent-fg transition hover:bg-accent-hover"
+            title="Enviar arquivos deste PC para o PC remoto"
+          >
+            <Upload className="h-3 w-3" />
+            Enviar
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setCreatingFolder((v) => !v);
+              setFolderError(null);
+            }}
+            className="flex h-6 w-6 items-center justify-center rounded-md border border-line bg-canvas text-ink-secondary hover:bg-elevated hover:text-ink"
+            title="Nova pasta no PC remoto"
+          >
+            <FolderPlus className="h-3 w-3" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onRefresh(fileList?.path)}
+            className="flex h-6 w-6 items-center justify-center rounded-md border border-line bg-canvas text-ink-secondary hover:bg-elevated hover:text-ink"
+            title="Atualizar pasta"
+          >
+            <RefreshCw
+              className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`}
+            />
+          </button>
           <button
             type="button"
             onClick={onClose}
@@ -161,19 +153,7 @@ export const RemoteFileTransferDrawer: React.FC<
         }}
       />
 
-      {!permitted ? (
-        <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center text-ink-muted">
-          <AlertCircle className="h-6 w-6 text-warn" />
-          <div className="font-medium text-ink">
-            Transferência de arquivos desativada
-          </div>
-          <p className="text-[11px] text-ink-subtle">
-            O computador remoto restringiu a permissão de transferência de
-            arquivos nesta sessão.
-          </p>
-        </div>
-      ) : (
-        <>
+      <>
           {/* Shortcuts & Drives */}
           {fileList && (
             <div className="shrink-0 space-y-1.5 border-b border-line bg-canvas/70 px-2.5 py-2">
@@ -409,7 +389,6 @@ export const RemoteFileTransferDrawer: React.FC<
             </div>
           )}
         </>
-      )}
     </div>
   );
 };

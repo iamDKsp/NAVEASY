@@ -12,7 +12,6 @@ import {
   Clipboard,
   Cpu,
   Eraser,
-  Eye,
   EyeOff,
   Folder,
   Info,
@@ -71,7 +70,6 @@ export interface RemoteViewerOverlayProps {
   onMarkChatRead: () => void;
   onSetQuality: (preset: RemoteQualityPreset) => void;
   onToggleAudio: () => void;
-  onToggleViewOnly: () => void;
   onToggleAutoClipboard: () => void;
   onTogglePrivacy: (enabled: boolean) => void;
   onToggleBlockHostInput: (blocked: boolean) => void;
@@ -104,7 +102,6 @@ export const RemoteViewerOverlay: React.FC<RemoteViewerOverlayProps> = ({
   onMarkChatRead,
   onSetQuality,
   onToggleAudio,
-  onToggleViewOnly,
   onToggleAutoClipboard,
   onTogglePrivacy,
   onToggleBlockHostInput,
@@ -173,7 +170,6 @@ export const RemoteViewerOverlay: React.FC<RemoteViewerOverlayProps> = ({
 
   const isParallelMode = session.activeSourceId.startsWith('parallel:');
   const isRelayTransport = session.transport === 'relay';
-  const effectiveViewOnly = session.viewOnly || !session.permissions.controlInput;
   const elapsedSec =
     session.connectedAt > 0
       ? Math.max(0, Math.floor((nowTs - session.connectedAt) / 1000))
@@ -218,16 +214,11 @@ export const RemoteViewerOverlay: React.FC<RemoteViewerOverlayProps> = ({
       if (v.srcObject !== session.stream) {
         v.srcObject = session.stream;
       }
-      v.muted = !(session.audioEnabled && session.permissions.audio);
+      v.muted = !session.audioEnabled;
       void v.play().catch(() => {});
       stageRef.current?.focus();
     }
-  }, [
-    session.stream,
-    session.audioEnabled,
-    session.permissions.audio,
-    isRelayTransport,
-  ]);
+  }, [session.stream, session.audioEnabled, isRelayTransport]);
 
   // Stop recording cleanly on unmount
   useEffect(() => {
@@ -539,7 +530,6 @@ export const RemoteViewerOverlay: React.FC<RemoteViewerOverlayProps> = ({
       return;
     }
 
-    if (effectiveViewOnly) return;
     e.preventDefault();
     stageRef.current?.focus();
     const pt = mapPointer(e.clientX, e.clientY);
@@ -563,7 +553,7 @@ export const RemoteViewerOverlay: React.FC<RemoteViewerOverlayProps> = ({
       return;
     }
 
-    if (effectiveViewOnly || wbOpen) return;
+    if (wbOpen) return;
     const now = performance.now();
     if (now - lastMoveRef.current < 16) return;
     lastMoveRef.current = now;
@@ -583,7 +573,7 @@ export const RemoteViewerOverlay: React.FC<RemoteViewerOverlayProps> = ({
       return;
     }
 
-    if (effectiveViewOnly || wbOpen) return;
+    if (wbOpen) return;
     const pt = mapPointer(e.clientX, e.clientY);
     onSendControl({
       t: 'mu',
@@ -593,7 +583,7 @@ export const RemoteViewerOverlay: React.FC<RemoteViewerOverlayProps> = ({
   };
 
   const handleSurfaceWheel = (e: React.WheelEvent) => {
-    if (effectiveViewOnly || wbOpen) return;
+    if (wbOpen) return;
     onSendControl({
       t: 'wh',
       dx: Math.round(e.deltaX),
@@ -805,29 +795,6 @@ export const RemoteViewerOverlay: React.FC<RemoteViewerOverlayProps> = ({
               </span>
             )}
 
-            {/* View-Only Toggle */}
-            <button
-              type="button"
-              onClick={onToggleViewOnly}
-              className={`flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition ${
-                effectiveViewOnly
-                  ? 'border-warn-border bg-warn-bg text-warn'
-                  : 'border-line bg-canvas text-ink-secondary hover:bg-elevated hover:text-ink'
-              }`}
-              title={
-                !session.permissions.controlInput
-                  ? 'Somente visualização (definido pelo computador remoto)'
-                  : session.viewOnly
-                    ? 'Modo Somente Visualização ativo — clique para voltar a controlar'
-                    : 'Ativar Modo Somente Visualização (evita cliques acidentais)'
-              }
-            >
-              <Eye className="h-3.5 w-3.5" />
-              <span className="hidden md:inline">
-                {effectiveViewOnly ? 'Visualização' : 'Controle'}
-              </span>
-            </button>
-
             {/* Display & Quality Popover Button */}
             <div className="relative">
               <button
@@ -1008,13 +975,12 @@ export const RemoteViewerOverlay: React.FC<RemoteViewerOverlayProps> = ({
                         <button
                           key={combo}
                           type="button"
-                          disabled={effectiveViewOnly}
                           onClick={() => {
                             onSendCombo(combo);
                             setActionsMenuOpen(false);
                             stageRef.current?.focus();
                           }}
-                          className="rounded-md border border-line bg-canvas px-1.5 py-1 text-[10px] font-medium text-ink-secondary transition hover:bg-elevated hover:text-ink disabled:opacity-40"
+                          className="rounded-md border border-line bg-canvas px-1.5 py-1 text-[10px] font-medium text-ink-secondary transition hover:bg-elevated hover:text-ink"
                         >
                           {lbl}
                         </button>
@@ -1029,9 +995,8 @@ export const RemoteViewerOverlay: React.FC<RemoteViewerOverlayProps> = ({
                     </div>
                     <button
                       type="button"
-                      disabled={!session.permissions.privacyScreen}
                       onClick={() => onTogglePrivacy(!session.privacyActive)}
-                      className={`flex w-full items-center justify-between rounded-lg border px-2.5 py-1.5 text-[11px] transition disabled:opacity-40 ${
+                      className={`flex w-full items-center justify-between rounded-lg border px-2.5 py-1.5 text-[11px] transition ${
                         session.privacyActive
                           ? 'border-warn-border bg-warn-bg text-warn'
                           : 'border-line bg-canvas text-ink hover:bg-elevated'
@@ -1048,11 +1013,10 @@ export const RemoteViewerOverlay: React.FC<RemoteViewerOverlayProps> = ({
 
                     <button
                       type="button"
-                      disabled={!session.permissions.blockHostInput}
                       onClick={() =>
                         onToggleBlockHostInput(!session.hostInputBlocked)
                       }
-                      className={`flex w-full items-center justify-between rounded-lg border px-2.5 py-1.5 text-[11px] transition disabled:opacity-40 ${
+                      className={`flex w-full items-center justify-between rounded-lg border px-2.5 py-1.5 text-[11px] transition ${
                         session.hostInputBlocked
                           ? 'border-warn-border bg-warn-bg text-warn'
                           : 'border-line bg-canvas text-ink hover:bg-elevated'
@@ -1069,11 +1033,10 @@ export const RemoteViewerOverlay: React.FC<RemoteViewerOverlayProps> = ({
 
                     <button
                       type="button"
-                      disabled={!session.permissions.systemActions}
                       onClick={() =>
                         onToggleLockOnDisconnect(!session.lockOnDisconnect)
                       }
-                      className={`flex w-full items-center justify-between rounded-lg border px-2.5 py-1.5 text-[11px] transition disabled:opacity-40 ${
+                      className={`flex w-full items-center justify-between rounded-lg border px-2.5 py-1.5 text-[11px] transition ${
                         session.lockOnDisconnect
                           ? 'border-accent-border bg-accent-soft text-accent-text'
                           : 'border-line bg-canvas text-ink hover:bg-elevated'
@@ -1097,24 +1060,22 @@ export const RemoteViewerOverlay: React.FC<RemoteViewerOverlayProps> = ({
                     <div className="grid grid-cols-2 gap-1">
                       <button
                         type="button"
-                        disabled={!session.permissions.systemActions}
                         onClick={() => {
                           onSystemAction('lock-workstation');
                           setActionsMenuOpen(false);
                         }}
-                        className="flex items-center justify-center gap-1 rounded-lg border border-line bg-canvas px-2 py-1.5 text-[11px] text-ink hover:bg-elevated disabled:opacity-40"
+                        className="flex items-center justify-center gap-1 rounded-lg border border-line bg-canvas px-2 py-1.5 text-[11px] text-ink hover:bg-elevated"
                       >
                         <Lock className="h-3 w-3" />
                         Bloquear PC
                       </button>
                       <button
                         type="button"
-                        disabled={!session.permissions.systemActions}
                         onClick={() => {
                           onSystemAction('open-task-manager');
                           setActionsMenuOpen(false);
                         }}
-                        className="flex items-center justify-center gap-1 rounded-lg border border-line bg-canvas px-2 py-1.5 text-[11px] text-ink hover:bg-elevated disabled:opacity-40"
+                        className="flex items-center justify-center gap-1 rounded-lg border border-line bg-canvas px-2 py-1.5 text-[11px] text-ink hover:bg-elevated"
                       >
                         <Cpu className="h-3 w-3" />
                         Task Manager
@@ -1170,9 +1131,8 @@ export const RemoteViewerOverlay: React.FC<RemoteViewerOverlayProps> = ({
                     ) : (
                       <button
                         type="button"
-                        disabled={!session.permissions.systemActions}
                         onClick={() => setConfirmRestart(true)}
-                        className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-err-border/60 bg-canvas px-2 py-1.5 text-[11px] text-err hover:bg-err-bg disabled:opacity-40"
+                        className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-err-border/60 bg-canvas px-2 py-1.5 text-[11px] text-err hover:bg-err-bg"
                       >
                         <RotateCw className="h-3.5 w-3.5" />
                         Reiniciar PC Remoto
@@ -1275,22 +1235,19 @@ export const RemoteViewerOverlay: React.FC<RemoteViewerOverlayProps> = ({
             {/* Remote Audio Toggle */}
             <button
               type="button"
-              disabled={!session.permissions.audio}
               onClick={onToggleAudio}
-              className={`flex h-7 w-7 items-center justify-center rounded-md border transition disabled:opacity-35 ${
-                session.audioEnabled && session.permissions.audio
+              className={`flex h-7 w-7 items-center justify-center rounded-md border transition ${
+                session.audioEnabled
                   ? 'border-ok-border bg-ok-bg text-ok'
                   : 'border-line bg-canvas text-ink-secondary hover:bg-elevated hover:text-ink'
               }`}
               title={
-                !session.permissions.audio
-                  ? 'Áudio remoto desativado pelo computador anfitrião'
-                  : session.audioEnabled
-                    ? 'Silenciar áudio do PC remoto'
-                    : 'Ouvir áudio do PC remoto'
+                session.audioEnabled
+                  ? 'Silenciar áudio do PC remoto'
+                  : 'Ouvir áudio do PC remoto'
               }
             >
-              {session.audioEnabled && session.permissions.audio ? (
+              {session.audioEnabled ? (
                 <Volume2 className="h-3.5 w-3.5" />
               ) : (
                 <VolumeX className="h-3.5 w-3.5" />
@@ -1538,7 +1495,6 @@ export const RemoteViewerOverlay: React.FC<RemoteViewerOverlayProps> = ({
             if (
               document.activeElement?.tagName === 'INPUT' ||
               document.activeElement?.tagName === 'TEXTAREA' ||
-              effectiveViewOnly ||
               wbOpen
             ) {
               return;
@@ -1550,7 +1506,6 @@ export const RemoteViewerOverlay: React.FC<RemoteViewerOverlayProps> = ({
             if (
               document.activeElement?.tagName === 'INPUT' ||
               document.activeElement?.tagName === 'TEXTAREA' ||
-              effectiveViewOnly ||
               wbOpen
             ) {
               return;
@@ -1559,10 +1514,7 @@ export const RemoteViewerOverlay: React.FC<RemoteViewerOverlayProps> = ({
             onSendControl({ t: 'ku', code: e.code, key: e.key });
           }}
           onDragOver={(e) => {
-            if (
-              session.permissions.fileTransfer &&
-              e.dataTransfer.types.includes('Files')
-            ) {
+            if (e.dataTransfer.types.includes('Files')) {
               e.preventDefault();
               setStageDragOver(true);
             }
@@ -1573,7 +1525,6 @@ export const RemoteViewerOverlay: React.FC<RemoteViewerOverlayProps> = ({
           onDrop={(e) => {
             e.preventDefault();
             setStageDragOver(false);
-            if (!session.permissions.fileTransfer) return;
             const dropped = Array.from(e.dataTransfer.files || []);
             if (dropped.length > 0) {
               setFilesOpen(true);
@@ -1591,7 +1542,7 @@ export const RemoteViewerOverlay: React.FC<RemoteViewerOverlayProps> = ({
             ref={videoRef}
             autoPlay
             playsInline
-            muted={!(session.audioEnabled && session.permissions.audio)}
+            muted={!session.audioEnabled}
             style={originalStyle}
             onLoadedMetadata={() => {
               void videoRef.current?.play().catch(() => {});
@@ -1644,22 +1595,19 @@ export const RemoteViewerOverlay: React.FC<RemoteViewerOverlayProps> = ({
             </div>
           )}
 
-          {/* Connecting / Awaiting Host Approval Overlay */}
+          {/* Connecting Overlay */}
           {(session.status !== 'connected' || Boolean(session.statusMessage)) && (
             <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center bg-black/75">
               <div className="max-w-sm rounded-xl border border-line-strong bg-surface/95 px-5 py-4 text-center text-xs text-ink shadow-2xl">
                 <div className="font-semibold">
                   {session.statusMessage ||
-                    (session.status === 'awaiting-approval'
-                      ? 'Aguardando aprovação na tela do computador remoto...'
-                      : session.status === 'authenticating'
-                        ? 'Autenticando senha pessoal...'
-                        : 'Conectando à tela remota...')}
+                    (session.status === 'authenticating'
+                      ? 'Autenticando senha pessoal...'
+                      : 'Conectando à tela remota...')}
                 </div>
                 <div className="mt-1.5 text-[11px] text-ink-muted">
-                  {session.status === 'awaiting-approval'
-                    ? 'Peça para quem está no computador remoto clicar em "Aceitar Conexão".'
-                    : 'Se a rede bloquear P2P direto, o modo Relay automático assume em alguns segundos.'}
+                  Se a rede bloquear P2P direto, o modo Relay automático assume
+                  em alguns segundos.
                 </div>
               </div>
             </div>
@@ -1782,7 +1730,6 @@ export const RemoteViewerOverlay: React.FC<RemoteViewerOverlayProps> = ({
         {/* File Transfer Side Drawer */}
         {filesOpen && (
           <RemoteFileTransferDrawer
-            permitted={session.permissions.fileTransfer}
             fileList={session.fileList}
             loading={session.fileListLoading}
             transfers={session.transfers}
@@ -1831,27 +1778,25 @@ export const RemoteViewerOverlay: React.FC<RemoteViewerOverlayProps> = ({
           />
           <button
             type="button"
-            disabled={effectiveViewOnly}
             onClick={() => {
               if (!clipText) return;
               onSendControl({ t: 'txt', s: clipText });
               setClipText('');
               stageRef.current?.focus();
             }}
-            className="rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-accent-fg hover:bg-accent-hover disabled:opacity-40"
+            className="rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-accent-fg hover:bg-accent-hover"
           >
             Digitar no PC
           </button>
           <button
             type="button"
-            disabled={!session.permissions.clipboard}
             onClick={() => {
               if (!clipText) return;
               onSendControl({ t: 'clip-set', s: clipText });
               setClipText('');
               stageRef.current?.focus();
             }}
-            className="rounded-lg border border-line bg-canvas px-3 py-1.5 text-xs font-medium text-ink-secondary hover:bg-elevated hover:text-ink disabled:opacity-40"
+            className="rounded-lg border border-line bg-canvas px-3 py-1.5 text-xs font-medium text-ink-secondary hover:bg-elevated hover:text-ink"
           >
             Enviar p/ Ctrl+V
           </button>

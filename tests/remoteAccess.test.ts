@@ -25,7 +25,6 @@ import {
 import {
   validateRemoteConfigUpdate,
   validateRemoteInputPayload,
-  validateRemotePermissionsPatch,
   validateRemoteSystemAction,
   validateRemoteWhiteboardStroke,
 } from '../src/shared/ipc';
@@ -552,7 +551,7 @@ describe('NavEasy Remote — Auth, Input Mapping & Signaling Relay', () => {
     ).toEqual(['http://192.168.1.10:8787']);
   });
 
-  it('supports AnyDesk access modes (unattended/both/interactive), live per-session permissions, favorites & recent history', () => {
+  it('tracks session security flags (privacy, blockHostInput, lockOnDisconnect), address book favorites & recent history', () => {
     const dir = makeTempDir();
     const storagePath = path.join(dir, 'naveasy-remote.json');
     const mgr = new RemoteManager({
@@ -560,40 +559,23 @@ describe('NavEasy Remote — Auth, Input Mapping & Signaling Relay', () => {
       defaultDeviceName: 'Host-AnyDesk',
     });
 
-    // Interactive mode can be enabled even without personal password
-    const interactiveState = mgr.updateConfig({
-      accessMode: 'interactive',
+    // Requires password to enable host (unattended-only)
+    expect(() => mgr.updateConfig({ hostEnabled: true })).toThrow(/senha/i);
+
+    mgr.updateConfig({
+      password: 'DirectPassword123',
       hostEnabled: true,
-      defaultPermissions: { fileTransfer: false, audio: true },
     });
-    expect(interactiveState.hostEnabled).toBe(true);
-    expect(interactiveState.accessMode).toBe('interactive');
-    expect(interactiveState.defaultPermissions.fileTransfer).toBe(false);
-    expect(interactiveState.defaultPermissions.audio).toBe(true);
 
-    // Challenge advertises allowInteractive=true, allowPassword=false
-    const ch = mgr.createChallenge('rs-inter-1', 'Suporte TI');
-    expect(ch.allowInteractive).toBe(true);
-    expect(ch.allowPassword).toBe(false);
+    const ch = mgr.createChallenge('rs-direct-1', 'Suporte TI');
+    const key = derivePasswordKeyHex('DirectPassword123', ch.salt, ch.iterations);
+    const proof = computeChallengeHmacHex(key, ch.nonce);
+    const verified = mgr.verifyChallenge('rs-direct-1', proof, 'Suporte TI');
+    expect(verified.ok).toBe(true);
+    expect(mgr.isSessionAuthorized('rs-direct-1')).toBe(true);
 
-    // Approve interactively with View-Only (controlInput: false) + fileTransfer: true
-    const approved = mgr.approveInteractiveSession({
-      sessionId: 'rs-inter-1',
-      controllerLabel: 'Suporte TI',
-      permissions: { controlInput: false, fileTransfer: true },
-    });
-    expect(approved.ok).toBe(true);
-    expect(mgr.isSessionAuthorized('rs-inter-1')).toBe(true);
-    expect(mgr.hasSessionPermission('rs-inter-1', 'controlInput')).toBe(false);
-    expect(mgr.hasSessionPermission('rs-inter-1', 'fileTransfer')).toBe(true);
-
-    // Live toggle permissions & security flags
-    const updatedPerm = mgr.updateSessionPermissions('rs-inter-1', {
-      controlInput: true,
-      privacyScreen: true,
-    });
-    expect(updatedPerm?.controlInput).toBe(true);
-    mgr.setSessionFlags('rs-inter-1', {
+    // Session security flags
+    mgr.setSessionFlags('rs-direct-1', {
       privacyActive: true,
       hostInputBlocked: true,
       lockOnDisconnect: true,
@@ -601,8 +583,7 @@ describe('NavEasy Remote — Auth, Input Mapping & Signaling Relay', () => {
     expect(mgr.hasAnyPrivacyActive()).toBe(true);
     expect(mgr.hasAnyHostInputBlocked()).toBe(true);
 
-    // Revoking privacyScreen clears privacyActive automatically
-    mgr.updateSessionPermissions('rs-inter-1', { privacyScreen: false });
+    mgr.clearAllPrivacyFlags();
     expect(mgr.hasAnyPrivacyActive()).toBe(false);
 
     // Address book favorites + groups + recent sessions
@@ -619,16 +600,14 @@ describe('NavEasy Remote — Auth, Input Mapping & Signaling Relay', () => {
     expect(snap.savedPeers[0].favorite).toBe(false);
 
     // Ending session records incoming history & returns lockOnDisconnect flag
-    const ended = mgr.endSession('rs-inter-1');
+    const ended = mgr.endSession('rs-direct-1');
     expect(ended?.lockOnDisconnect).toBe(true);
     expect(mgr.getPublicState().recentSessions.length).toBeGreaterThanOrEqual(1);
     expect(mgr.getPublicState().recentSessions[0].direction).toBe('incoming');
 
-    // Reload from disk to verify persistence of accessMode, defaultPermissions, savedPeers, recentSessions
+    // Reload from disk to verify persistence of savedPeers & recentSessions
     const mgr2 = new RemoteManager({ storagePath });
     const reloaded = mgr2.getPublicState();
-    expect(reloaded.accessMode).toBe('interactive');
-    expect(reloaded.defaultPermissions.fileTransfer).toBe(false);
     expect(reloaded.savedPeers[0].group).toBe('Servidores');
     expect(reloaded.recentSessions.length).toBeGreaterThanOrEqual(1);
   });
@@ -732,17 +711,7 @@ describe('NavEasy Remote — Auth, Input Mapping & Signaling Relay', () => {
     ft.dispose();
   });
 
-  it('validates new AnyDesk IPC payloads (permissions, system actions, whiteboard strokes, combos) and collects system info', () => {
-    expect(
-      validateRemotePermissionsPatch({
-        controlInput: false,
-        fileTransfer: true,
-        privacyScreen: true,
-      }).ok,
-    ).toBe(true);
-    expect(validateRemotePermissionsPatch({ unknownPerm: true }).ok).toBe(false);
-    expect(validateRemotePermissionsPatch({ audio: 'yes' }).ok).toBe(false);
-
+  it('validates new AnyDesk IPC payloads (system actions, whiteboard strokes, combos) and collects system info', () => {
     expect(validateRemoteSystemAction('lock-workstation').ok).toBe(true);
     expect(validateRemoteSystemAction('open-task-manager').ok).toBe(true);
     expect(validateRemoteSystemAction('restart-pc').ok).toBe(true);

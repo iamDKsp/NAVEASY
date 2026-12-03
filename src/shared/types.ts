@@ -935,38 +935,14 @@ export interface InstallWebAppInput {
 
 export type RemoteTargetKind = 'screen' | 'virtual-browser' | 'tab' | 'webapp';
 
-export type RemoteAccessMode = 'unattended' | 'both' | 'interactive';
-
 export type RemoteQualityPreset = 'auto' | 'best' | 'speed';
 
 export type RemoteViewMode = 'fit' | 'original' | 'stretch';
 
-export interface RemoteSessionPermissions {
-  controlInput: boolean;
-  clipboard: boolean;
-  fileTransfer: boolean;
-  audio: boolean;
-  systemActions: boolean;
-  privacyScreen: boolean;
-  blockHostInput: boolean;
-}
-
-export const DEFAULT_REMOTE_PERMISSIONS: RemoteSessionPermissions = {
-  controlInput: true,
-  clipboard: true,
-  fileTransfer: true,
-  audio: true,
-  systemActions: true,
-  privacyScreen: true,
-  blockHostInput: true,
-};
-
 export interface RemoteActiveSessionInfo {
   sessionId: string;
   controllerLabel: string;
-  authKind: 'password' | 'interactive';
   connectedAt: number;
-  permissions: RemoteSessionPermissions;
   privacyActive: boolean;
   hostInputBlocked: boolean;
   lockOnDisconnect: boolean;
@@ -1024,8 +1000,6 @@ export interface RemoteStateSnapshot {
   relayUrl: string;
   localRelayUrl: string | null;
   hostEnabled: boolean;
-  accessMode: RemoteAccessMode;
-  defaultPermissions: RemoteSessionPermissions;
   independentCursor: boolean;
   hasPassword: boolean;
   activeSessionsCount: number;
@@ -1038,8 +1012,6 @@ export interface RemoteConfigUpdateInput {
   deviceName?: string;
   relayUrl?: string;
   hostEnabled?: boolean;
-  accessMode?: RemoteAccessMode;
-  defaultPermissions?: Partial<RemoteSessionPermissions>;
   independentCursor?: boolean;
   password?: string;
   regenerateDeviceId?: boolean;
@@ -1051,9 +1023,6 @@ export interface RemoteChallengePayload {
   iterations: number;
   nonce: string;
   hostName: string;
-  accessMode: RemoteAccessMode;
-  allowInteractive: boolean;
-  allowPassword: boolean;
 }
 
 export type RemoteComboId =

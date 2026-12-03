@@ -5,24 +5,22 @@ import {
   parseRemoteWebLink,
   relayHttpToWsBase,
 } from '@shared/remoteConfig';
-import {
-  DEFAULT_REMOTE_PERMISSIONS,
-  type RemoteChatMessage,
-  type RemoteComboId,
-  type RemoteConfigUpdateInput,
-  type RemoteDisplayInfo,
-  type RemoteFileChunkReadResult,
-  type RemoteFileChunkWriteResult,
-  type RemoteFileEntry,
-  type RemoteFileListResult,
-  type RemoteInputEvent,
-  type RemoteQualityPreset,
-  type RemoteSessionPermissions,
-  type RemoteStateSnapshot,
-  type RemoteSystemActionId,
-  type RemoteSystemInfo,
-  type RemoteWhiteboardStroke,
-  type RemoteViewerStats,
+import type {
+  RemoteChatMessage,
+  RemoteComboId,
+  RemoteConfigUpdateInput,
+  RemoteDisplayInfo,
+  RemoteFileChunkReadResult,
+  RemoteFileChunkWriteResult,
+  RemoteFileEntry,
+  RemoteFileListResult,
+  RemoteInputEvent,
+  RemoteQualityPreset,
+  RemoteStateSnapshot,
+  RemoteSystemActionId,
+  RemoteSystemInfo,
+  RemoteWhiteboardStroke,
+  RemoteViewerStats,
 } from '@shared/types';
 import {
   base64ToUint8,
@@ -44,13 +42,6 @@ export interface RemoteFallbackFrame {
   h: number;
 }
 
-export interface IncomingRemoteRequest {
-  sessionId: string;
-  controllerLabel: string;
-  receivedAt: number;
-  expiresAt: number;
-}
-
 export interface RemoteTransferItem {
   id: string;
   direction: 'upload' | 'download';
@@ -65,12 +56,7 @@ export interface RemoteViewerSession {
   deviceId: string;
   hostName: string;
   relayUrl: string;
-  status:
-    | 'connecting'
-    | 'authenticating'
-    | 'awaiting-approval'
-    | 'negotiating'
-    | 'connected';
+  status: 'connecting' | 'authenticating' | 'negotiating' | 'connected';
   transport: RemoteTransportMode;
   statusMessage?: string;
   stream: MediaStream | null;
@@ -79,8 +65,6 @@ export interface RemoteViewerSession {
   independentCursor: boolean;
   parallelUrl: string;
   connectedAt: number;
-  permissions: RemoteSessionPermissions;
-  viewOnly: boolean;
   quality: RemoteQualityPreset;
   audioEnabled: boolean;
   hasAudioTrack: boolean;
@@ -115,7 +99,6 @@ const WEBRTC_DISCONNECT_GRACE_MS = 6000;
 const ICE_CONFIG_TIMEOUT_MS = 3500;
 const CONTROLLER_HANDSHAKE_TIMEOUT_MS = 10000;
 const FALLBACK_RELAY_HANDSHAKE_TIMEOUT_MS = 5000;
-const INTERACTIVE_APPROVAL_TIMEOUT_MS = 45000;
 const FILE_CHUNK_SIZE = 32 * 1024;
 const FILE_TRANSFER_ACK_TIMEOUT_MS = 15000;
 
@@ -309,10 +292,8 @@ interface ActiveHostPeer {
   pc: RTCPeerConnection;
   dc: RTCDataChannel | null;
   stream: MediaStream | null;
-  audioTrack: MediaStreamTrack | null;
   activeSourceId: string;
   lastDisplays: RemoteDisplayInfo[];
-  permissions: RemoteSessionPermissions;
   quality: RemoteQualityPreset;
   privacyActive: boolean;
   hostInputBlocked: boolean;
@@ -335,13 +316,6 @@ interface ActiveHostPeer {
   parallelCtx: CanvasRenderingContext2D | null;
   parallelDecoding: boolean;
   lastParallelUrl: string;
-}
-
-interface PendingInteractiveEntry {
-  sessionId: string;
-  ws: WebSocket;
-  controllerLabel: string;
-  timer: number;
 }
 
 function sendHostMeta(
@@ -403,8 +377,6 @@ export function useRemoteAccess(options: {
       relayUrl: '',
       localRelayUrl: null,
       hostEnabled: false,
-      accessMode: 'unattended',
-      defaultPermissions: { ...DEFAULT_REMOTE_PERMISSIONS },
       independentCursor: true,
       hasPassword: false,
       activeSessionsCount: 0,
@@ -421,10 +393,7 @@ export function useRemoteAccess(options: {
     useState<RemoteViewerSession | null>(null);
   const [viewerError, setViewerError] = useState<string | null>(null);
 
-  // Host Interactive Approval & Chat state
-  const [incomingRequests, setIncomingRequests] = useState<
-    IncomingRemoteRequest[]
-  >([]);
+  // Host Chat state
   const [hostChats, setHostChats] = useState<
     Record<string, RemoteChatMessage[]>
   >({});
@@ -436,31 +405,14 @@ export function useRemoteAccess(options: {
   const hostWsRef = useRef<WebSocket | null>(null);
   const hostPeersRef = useRef<Map<string, ActiveHostPeer>>(new Map());
   const pendingAuthLabelsRef = useRef<Map<string, string>>(new Map());
-  const pendingInteractiveRef = useRef<Map<string, PendingInteractiveEntry>>(
-    new Map(),
-  );
-  const startHostPeerFnRef = useRef<
-    | ((
-        ws: WebSocket,
-        sid: string,
-        permissions: RemoteSessionPermissions,
-        controllerLabel: string,
-      ) => Promise<void>)
-    | null
-  >(null);
   const reconnectTimerRef = useRef<number | null>(null);
   const independentCursorRef = useRef<boolean>(remoteState.independentCursor);
-  const accessModeRef = useRef(remoteState.accessMode);
   const deviceNameRef = useRef(remoteState.deviceName);
   const onNoticeRef = useRef(onNotice);
 
   useEffect(() => {
     onNoticeRef.current = onNotice;
   }, [onNotice]);
-
-  useEffect(() => {
-    accessModeRef.current = remoteState.accessMode;
-  }, [remoteState.accessMode]);
 
   useEffect(() => {
     deviceNameRef.current = remoteState.deviceName;
@@ -476,15 +428,13 @@ export function useRemoteAccess(options: {
     }
   }, [remoteState.independentCursor]);
 
-  // Listen to Host OS clipboard changes -> broadcast to permitted sessions
+  // Listen to Host OS clipboard changes -> broadcast to active sessions
   useEffect(() => {
     if (!isElectronBridge || !window.naveasy?.onRemoteHostClipboard) return;
     const unsub = window.naveasy.onRemoteHostClipboard(({ text }) => {
       if (!text) return;
       for (const peer of hostPeersRef.current.values()) {
-        if (peer.permissions.clipboard) {
-          sendHostMeta(peer, { type: 'clip-sync', text });
-        }
+        sendHostMeta(peer, { type: 'clip-sync', text });
       }
     });
     return () => {
@@ -600,7 +550,6 @@ export function useRemoteAccess(options: {
     connectedAt: number;
   } | null>(null);
   const viewerAutoClipboardRef = useRef<boolean>(true);
-  const viewerClipboardPermittedRef = useRef<boolean>(true);
   const lastSyncedClipboardRef = useRef<string>('');
   const relayFramesCounterRef = useRef<number>(0);
   const relayLastFpsTsRef = useRef<number>(Date.now());
@@ -675,91 +624,63 @@ export function useRemoteAccess(options: {
     };
   }, [isElectronBridge]);
 
-  const clearPendingInteractive = useCallback((sessionId?: string) => {
-    if (sessionId) {
-      const entry = pendingInteractiveRef.current.get(sessionId);
-      if (entry) {
-        window.clearTimeout(entry.timer);
-        pendingInteractiveRef.current.delete(sessionId);
+  const teardownHostPeer = useCallback((sessionId: string) => {
+    pendingAuthLabelsRef.current.delete(sessionId);
+    const peer = hostPeersRef.current.get(sessionId);
+    if (peer) {
+      hostPeersRef.current.delete(sessionId);
+      if (peer.disconnectTimer !== null) {
+        window.clearTimeout(peer.disconnectTimer);
+        peer.disconnectTimer = null;
       }
-      setIncomingRequests((prev) =>
-        prev.filter((r) => r.sessionId !== sessionId),
-      );
-      return;
+      if (peer.iceFallbackTimer !== null) {
+        window.clearTimeout(peer.iceFallbackTimer);
+        peer.iceFallbackTimer = null;
+      }
+      stopPeerFallbackLoop(peer);
+      peer.parallelCanvas = null;
+      peer.parallelCtx = null;
+      try {
+        peer.dc?.close();
+      } catch {}
+      try {
+        peer.pc.close();
+      } catch {}
+      peer.stream?.getTracks().forEach((t) => t.stop());
     }
-    for (const entry of pendingInteractiveRef.current.values()) {
-      window.clearTimeout(entry.timer);
-    }
-    pendingInteractiveRef.current.clear();
-    setIncomingRequests([]);
+    setHostChats((prev) => {
+      if (!(sessionId in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[sessionId];
+      return copy;
+    });
+    setHostChatUnread((prev) => {
+      if (!(sessionId in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[sessionId];
+      return copy;
+    });
+    void window.naveasy?.remoteStopParallelStream?.(sessionId).catch(() => {});
+    void window.naveasy?.remoteEndSession(sessionId).catch(() => {});
   }, []);
 
-  const teardownHostPeer = useCallback(
-    (sessionId: string) => {
-      clearPendingInteractive(sessionId);
-      pendingAuthLabelsRef.current.delete(sessionId);
-      const peer = hostPeersRef.current.get(sessionId);
-      if (peer) {
-        hostPeersRef.current.delete(sessionId);
-        if (peer.disconnectTimer !== null) {
-          window.clearTimeout(peer.disconnectTimer);
-          peer.disconnectTimer = null;
-        }
-        if (peer.iceFallbackTimer !== null) {
-          window.clearTimeout(peer.iceFallbackTimer);
-          peer.iceFallbackTimer = null;
-        }
-        stopPeerFallbackLoop(peer);
-        peer.parallelCanvas = null;
-        peer.parallelCtx = null;
-        try {
-          peer.dc?.close();
-        } catch {}
-        try {
-          peer.pc.close();
-        } catch {}
-        peer.stream?.getTracks().forEach((t) => t.stop());
-      }
-      setHostChats((prev) => {
-        if (!(sessionId in prev)) return prev;
-        const copy = { ...prev };
-        delete copy[sessionId];
-        return copy;
-      });
-      setHostChatUnread((prev) => {
-        if (!(sessionId in prev)) return prev;
-        const copy = { ...prev };
-        delete copy[sessionId];
-        return copy;
-      });
-      void window.naveasy?.remoteStopParallelStream?.(sessionId).catch(() => {});
-      void window.naveasy?.remoteEndSession(sessionId).catch(() => {});
-    },
-    [clearPendingInteractive],
-  );
-
   const teardownAllHostPeers = useCallback(() => {
-    clearPendingInteractive();
     pendingAuthLabelsRef.current.clear();
     const ids = Array.from(hostPeersRef.current.keys());
     for (const id of ids) {
       teardownHostPeer(id);
     }
     void window.naveasy?.remoteEndSession().catch(() => {});
-  }, [clearPendingInteractive, teardownHostPeer]);
+  }, [teardownHostPeer]);
 
   // Background Host WebRTC Agent
   useEffect(() => {
     const effectiveRelayUrl =
       remoteState.relayUrl || remoteState.localRelayUrl || '';
-    const canAuthenticateAny =
-      remoteState.hasPassword ||
-      remoteState.accessMode === 'interactive' ||
-      remoteState.accessMode === 'both';
     const shouldConnect =
       isElectronBridge &&
       remoteState.hostEnabled &&
-      canAuthenticateAny &&
+      remoteState.hasPassword &&
       effectiveRelayUrl.length > 0;
 
     if (!shouldConnect) {
@@ -813,7 +734,6 @@ export function useRemoteAccess(options: {
         displays: peerRecord.lastDisplays,
         activeSourceId: peerRecord.activeSourceId,
         independentCursor: independentCursorRef.current,
-        permissions: peerRecord.permissions,
         privacyActive: peerRecord.privacyActive,
         hostInputBlocked: peerRecord.hostInputBlocked,
         lockOnDisconnect: peerRecord.lockOnDisconnect,
@@ -1185,7 +1105,6 @@ export function useRemoteAccess(options: {
             displays: latestDisplays,
             activeSourceId: peerRecord.activeSourceId,
             independentCursor: independentCursorRef.current,
-            permissions: peerRecord.permissions,
           });
         } catch {}
         return;
@@ -1339,7 +1258,6 @@ export function useRemoteAccess(options: {
     const startAuthenticatedHostPeer = async (
       ws: WebSocket,
       sid: string,
-      permissions: RemoteSessionPermissions,
       controllerLabel: string,
     ) => {
       const api = window.naveasy;
@@ -1353,12 +1271,8 @@ export function useRemoteAccess(options: {
         }
         const stream = await captureDesktopDisplayStream(
           primary.sourceId,
-          permissions.audio,
+          true,
         );
-        const audioTrack = stream.getAudioTracks()[0] ?? null;
-        if (audioTrack) {
-          audioTrack.enabled = Boolean(permissions.audio);
-        }
 
         const iceServers = await fetchIceServers(effectiveRelayUrl);
         const pc = new RTCPeerConnection({ iceServers });
@@ -1370,10 +1284,8 @@ export function useRemoteAccess(options: {
           pc,
           dc: null,
           stream,
-          audioTrack,
           activeSourceId: primary.sourceId,
           lastDisplays: displays,
-          permissions: { ...permissions },
           quality: 'auto',
           privacyActive: false,
           hostInputBlocked: false,
@@ -1435,7 +1347,6 @@ export function useRemoteAccess(options: {
             displays: peerRecord.lastDisplays,
             activeSourceId: peerRecord.activeSourceId,
             independentCursor: independentCursorRef.current,
-            permissions: peerRecord.permissions,
             privacyActive: peerRecord.privacyActive,
             hostInputBlocked: peerRecord.hostInputBlocked,
             lockOnDisconnect: peerRecord.lockOnDisconnect,
@@ -1605,8 +1516,6 @@ export function useRemoteAccess(options: {
       }
     };
 
-    startHostPeerFnRef.current = startAuthenticatedHostPeer;
-
     const connectHost = () => {
       if (cancelled) return;
       if (reconnectTimerRef.current !== null) {
@@ -1688,70 +1597,17 @@ export function useRemoteAccess(options: {
           return;
         }
 
-        if (msg.type === 'auth-response' && typeof msg.sessionId === 'string') {
+        if (
+          msg.type === 'auth-response' &&
+          typeof msg.sessionId === 'string' &&
+          typeof msg.proof === 'string'
+        ) {
           const sid = msg.sessionId;
           const label =
             typeof msg.controllerLabel === 'string' && msg.controllerLabel.trim()
               ? msg.controllerLabel.trim().slice(0, 48)
               : pendingAuthLabelsRef.current.get(sid) || 'Cliente Remoto';
 
-          // AnyDesk Interactive Approval Request (no password)
-          if (msg.mode === 'interactive') {
-            if (accessModeRef.current === 'unattended') {
-              ws.send(
-                JSON.stringify({
-                  type: 'auth-result',
-                  sessionId: sid,
-                  ok: false,
-                  error:
-                    'Aprovação na tela está desativada neste PC. Informe a senha pessoal.',
-                }),
-              );
-              return;
-            }
-            const now = Date.now();
-            const timer = window.setTimeout(() => {
-              const pending = pendingInteractiveRef.current.get(sid);
-              if (!pending) return;
-              pendingInteractiveRef.current.delete(sid);
-              setIncomingRequests((prev) =>
-                prev.filter((r) => r.sessionId !== sid),
-              );
-              if (pending.ws.readyState === WebSocket.OPEN) {
-                try {
-                  pending.ws.send(
-                    JSON.stringify({
-                      type: 'auth-result',
-                      sessionId: sid,
-                      ok: false,
-                      error: 'Solicitação de acesso expirou sem resposta.',
-                    }),
-                  );
-                } catch {}
-              }
-            }, INTERACTIVE_APPROVAL_TIMEOUT_MS);
-
-            pendingInteractiveRef.current.set(sid, {
-              sessionId: sid,
-              ws,
-              controllerLabel: label,
-              timer,
-            });
-            setIncomingRequests((prev) => [
-              ...prev.filter((r) => r.sessionId !== sid),
-              {
-                sessionId: sid,
-                controllerLabel: label,
-                receivedAt: now,
-                expiresAt: now + INTERACTIVE_APPROVAL_TIMEOUT_MS,
-              },
-            ]);
-            void api.remoteNotifyHostAttention?.('incoming').catch(() => {});
-            return;
-          }
-
-          // Standard unattended PBKDF2 + HMAC password verification
-          if (typeof msg.proof !== 'string') return;
           const verified = await api.remoteVerifyChallenge(
             sid,
             msg.proof,
@@ -1767,12 +1623,7 @@ export function useRemoteAccess(options: {
           );
           if (!verified.ok) return;
 
-          await startAuthenticatedHostPeer(
-            ws,
-            sid,
-            verified.permissions ?? DEFAULT_REMOTE_PERMISSIONS,
-            label,
-          );
+          await startAuthenticatedHostPeer(ws, sid, label);
           return;
         }
 
@@ -1890,7 +1741,6 @@ export function useRemoteAccess(options: {
 
     return () => {
       cancelled = true;
-      startHostPeerFnRef.current = null;
       if (reconnectTimerRef.current !== null) {
         window.clearTimeout(reconnectTimerRef.current);
         reconnectTimerRef.current = null;
@@ -1906,7 +1756,6 @@ export function useRemoteAccess(options: {
   }, [
     isElectronBridge,
     reconnectNonce,
-    remoteState.accessMode,
     remoteState.deviceId,
     remoteState.deviceName,
     remoteState.hasPassword,
@@ -1917,96 +1766,7 @@ export function useRemoteAccess(options: {
     teardownHostPeer,
   ]);
 
-  // Host actions for Accept / Reject / Live Permissions / Chat / Kick
-  const acceptIncomingRequest = useCallback(
-    async (
-      sessionId: string,
-      permissionsPatch: Partial<RemoteSessionPermissions>,
-    ) => {
-      const api = window.naveasy;
-      const entry = pendingInteractiveRef.current.get(sessionId);
-      if (!api || !entry) return;
-      clearPendingInteractive(sessionId);
-
-      const res = await api.remoteApproveInteractive({
-        sessionId,
-        controllerLabel: entry.controllerLabel,
-        permissions: permissionsPatch,
-      });
-
-      if (entry.ws.readyState === WebSocket.OPEN) {
-        entry.ws.send(
-          JSON.stringify({
-            type: 'auth-result',
-            sessionId,
-            ok: res.ok,
-            ...(res.error ? { error: res.error } : {}),
-          }),
-        );
-      }
-      if (!res.ok) return;
-
-      await startHostPeerFnRef.current?.(
-        entry.ws,
-        sessionId,
-        res.permissions ?? DEFAULT_REMOTE_PERMISSIONS,
-        entry.controllerLabel,
-      );
-    },
-    [clearPendingInteractive],
-  );
-
-  const rejectIncomingRequest = useCallback(
-    (sessionId: string, reason?: string) => {
-      const entry = pendingInteractiveRef.current.get(sessionId);
-      clearPendingInteractive(sessionId);
-      if (entry && entry.ws.readyState === WebSocket.OPEN) {
-        try {
-          entry.ws.send(
-            JSON.stringify({
-              type: 'auth-result',
-              sessionId,
-              ok: false,
-              error:
-                reason || 'Conexão recusada pelo usuário no computador remoto.',
-            }),
-          );
-        } catch {}
-      }
-    },
-    [clearPendingInteractive],
-  );
-
-  const updateHostSessionPermissions = useCallback(
-    async (sessionId: string, patch: Partial<RemoteSessionPermissions>) => {
-      const api = window.naveasy;
-      if (!api?.remoteUpdateSessionPermissions) return;
-      const res = await api.remoteUpdateSessionPermissions(sessionId, patch);
-      if (!res.ok || !res.permissions) return;
-      const peer = hostPeersRef.current.get(sessionId);
-      if (peer) {
-        peer.permissions = { ...res.permissions };
-        if (peer.audioTrack) {
-          peer.audioTrack.enabled = Boolean(res.permissions.audio);
-        }
-        if (!res.permissions.privacyScreen) {
-          peer.privacyActive = false;
-        }
-        if (!res.permissions.blockHostInput) {
-          peer.hostInputBlocked = false;
-        }
-        sendHostMeta(peer, {
-          type: 'permissions',
-          permissions: peer.permissions,
-          privacyActive: peer.privacyActive,
-          hostInputBlocked: peer.hostInputBlocked,
-          lockOnDisconnect: peer.lockOnDisconnect,
-        });
-      }
-    },
-    [],
-  );
-
+  // Host actions for Chat / Whiteboard / Kick
   const sendHostChat = useCallback((sessionId: string, rawText: string) => {
     const text = rawText.trim().slice(0, 2000);
     if (!text) return;
@@ -2177,17 +1937,13 @@ export function useRemoteAccess(options: {
   // Viewer Auto-Clipboard Watcher (Controller -> Host)
   useEffect(() => {
     viewerAutoClipboardRef.current = Boolean(viewerSession?.autoClipboard);
-    viewerClipboardPermittedRef.current = Boolean(
-      viewerSession?.permissions.clipboard,
-    );
-  }, [viewerSession?.autoClipboard, viewerSession?.permissions.clipboard]);
+  }, [viewerSession?.autoClipboard]);
 
   useEffect(() => {
     if (
       !viewerSession ||
       viewerSession.status !== 'connected' ||
-      !viewerSession.autoClipboard ||
-      !viewerSession.permissions.clipboard
+      !viewerSession.autoClipboard
     ) {
       return;
     }
@@ -2234,7 +1990,6 @@ export function useRemoteAccess(options: {
     isElectronBridge,
     sendViewerControl,
     viewerSession?.autoClipboard,
-    viewerSession?.permissions.clipboard,
     viewerSession?.status,
   ]);
 
@@ -2334,9 +2089,8 @@ export function useRemoteAccess(options: {
   const connectToPeer = useCallback(
     async (params: {
       deviceId: string;
-      password?: string;
+      password: string;
       relayUrl: string;
-      requestInteractive?: boolean;
     }): Promise<boolean> => {
       disconnectViewer();
       setViewerError(null);
@@ -2353,10 +2107,13 @@ export function useRemoteAccess(options: {
         idLink?.relayUrl || relayLink?.relayUrl || params.relayUrl,
       );
       const password = (params.password || '').trim();
-      const wantInteractive = Boolean(params.requestInteractive) || !password;
 
       if (cleanId.length < 6) {
         setViewerError('Informe um ID de computador válido.');
+        return false;
+      }
+      if (!password) {
+        setViewerError('Informe a senha pessoal do computador remoto.');
         return false;
       }
       if (!normalizedRelay) {
@@ -2411,8 +2168,6 @@ export function useRemoteAccess(options: {
           independentCursor: true,
           parallelUrl: '',
           connectedAt: 0,
-          permissions: { ...DEFAULT_REMOTE_PERMISSIONS },
-          viewOnly: false,
           quality: 'auto',
           audioEnabled: false,
           hasAudioTrack: false,
@@ -2566,14 +2321,6 @@ export function useRemoteAccess(options: {
                       ...(typeof data.independentCursor === 'boolean'
                         ? { independentCursor: data.independentCursor }
                         : {}),
-                      ...(data.permissions && typeof data.permissions === 'object'
-                        ? {
-                            permissions: {
-                              ...prev.permissions,
-                              ...(data.permissions as Partial<RemoteSessionPermissions>),
-                            },
-                          }
-                        : {}),
                       ...(typeof data.privacyActive === 'boolean'
                         ? { privacyActive: data.privacyActive }
                         : {}),
@@ -2606,31 +2353,6 @@ export function useRemoteAccess(options: {
               );
               return;
             }
-            if (
-              type === 'permissions' &&
-              data.permissions &&
-              typeof data.permissions === 'object'
-            ) {
-              const nextPerm = data.permissions as RemoteSessionPermissions;
-              setViewerSession((prev) =>
-                prev
-                  ? {
-                      ...prev,
-                      permissions: { ...prev.permissions, ...nextPerm },
-                      ...(typeof data.privacyActive === 'boolean'
-                        ? { privacyActive: data.privacyActive }
-                        : {}),
-                      ...(typeof data.hostInputBlocked === 'boolean'
-                        ? { hostInputBlocked: data.hostInputBlocked }
-                        : {}),
-                      ...(typeof data.lockOnDisconnect === 'boolean'
-                        ? { lockOnDisconnect: data.lockOnDisconnect }
-                        : {}),
-                    }
-                  : prev,
-              );
-              return;
-            }
             if (type === 'security-state') {
               setViewerSession((prev) =>
                 prev
@@ -2649,15 +2371,12 @@ export function useRemoteAccess(options: {
                   : prev,
               );
               if (typeof data.error === 'string' && data.error) {
-                onNoticeRef.current?.('warn', 'Permissão restrita', data.error);
+                onNoticeRef.current?.('warn', 'Aviso remoto', data.error);
               }
               return;
             }
             if (type === 'clip-sync' && typeof data.text === 'string') {
-              if (
-                viewerAutoClipboardRef.current &&
-                viewerClipboardPermittedRef.current
-              ) {
+              if (viewerAutoClipboardRef.current) {
                 lastSyncedClipboardRef.current = data.text;
                 if (
                   isElectronBridge &&
@@ -2840,45 +2559,6 @@ export function useRemoteAccess(options: {
               const hostName = String(msg.hostName || cleanId);
               if (viewerMetaRef.current) {
                 viewerMetaRef.current.hostName = hostName;
-              }
-
-              const hostAllowsInteractive = Boolean(msg.allowInteractive);
-              const hostAllowsPassword =
-                msg.allowPassword === undefined
-                  ? Boolean(msg.salt)
-                  : Boolean(msg.allowPassword);
-
-              if (wantInteractive || !hostAllowsPassword) {
-                if (!hostAllowsInteractive) {
-                  settle({
-                    ok: false,
-                    offline: false,
-                    error:
-                      'Este computador exige a senha pessoal (aprovação na tela está desativada).',
-                  });
-                  return;
-                }
-                setViewerSession((prev) =>
-                  prev
-                    ? {
-                        ...prev,
-                        hostName,
-                        status: 'awaiting-approval',
-                        statusMessage: `Aguardando ${hostName} aceitar a conexão na tela...`,
-                      }
-                    : prev,
-                );
-                // Settle modal cleanly so the full-screen waiting status overlay takes over
-                settle({ ok: true });
-                ws.send(
-                  JSON.stringify({
-                    type: 'auth-response',
-                    sessionId: msg.sessionId,
-                    mode: 'interactive',
-                    controllerLabel: remoteState.deviceName || 'NavEasy',
-                  }),
-                );
-                return;
               }
 
               setViewerSession((prev) =>
@@ -3336,12 +3016,6 @@ export function useRemoteAccess(options: {
     );
   }, []);
 
-  const toggleViewerViewOnly = useCallback(() => {
-    setViewerSession((prev) =>
-      prev ? { ...prev, viewOnly: !prev.viewOnly } : prev,
-    );
-  }, []);
-
   const toggleViewerAutoClipboard = useCallback(() => {
     setViewerSession((prev) =>
       prev ? { ...prev, autoClipboard: !prev.autoClipboard } : prev,
@@ -3795,7 +3469,6 @@ export function useRemoteAccess(options: {
     relayError,
     viewerSession,
     viewerError,
-    incomingRequests,
     hostChats,
     hostChatUnread,
     clearViewerError: () => setViewerError(null),
@@ -3807,9 +3480,6 @@ export function useRemoteAccess(options: {
     toggleLocalRelay,
     kickAllIncomingSessions,
     kickHostSession,
-    acceptIncomingRequest,
-    rejectIncomingRequest,
-    updateHostSessionPermissions,
     sendHostChat,
     markHostChatRead,
     clearHostWhiteboard,
@@ -3822,7 +3492,6 @@ export function useRemoteAccess(options: {
     markViewerChatRead,
     setViewerQuality,
     toggleViewerAudio,
-    toggleViewerViewOnly,
     toggleViewerAutoClipboard,
     toggleRemotePrivacy,
     toggleRemoteBlockHostInput,

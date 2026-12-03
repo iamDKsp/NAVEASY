@@ -7,7 +7,6 @@ import {
   Clock,
   Copy,
   ExternalLink,
-  Hand,
   KeyRound,
   Link2,
   Monitor,
@@ -16,7 +15,6 @@ import {
   RefreshCw,
   Search,
   Server,
-  Shield,
   ShieldCheck,
   Star,
   Trash2,
@@ -29,9 +27,7 @@ import {
   parseRemoteWebLink,
 } from '@shared/remoteConfig';
 import type {
-  RemoteAccessMode,
   RemoteConfigUpdateInput,
-  RemoteSessionPermissions,
   RemoteStateSnapshot,
 } from '@shared/types';
 import type { RelayConnectionStatus } from '../hooks/useRemoteAccess';
@@ -41,19 +37,6 @@ export {
   RemoteViewerOverlay,
   type RemoteViewerOverlayProps,
 } from './RemoteViewerOverlay';
-
-const PERM_LABELS: Array<{
-  key: keyof RemoteSessionPermissions;
-  label: string;
-}> = [
-  { key: 'controlInput', label: 'Mouse/Teclado' },
-  { key: 'clipboard', label: 'Clipboard' },
-  { key: 'fileTransfer', label: 'Arquivos' },
-  { key: 'audio', label: 'Áudio' },
-  { key: 'systemActions', label: 'Sistema' },
-  { key: 'privacyScreen', label: 'Privacidade' },
-  { key: 'blockHostInput', label: 'Bloquear Local' },
-];
 
 export interface RemoteAccessModalProps {
   remoteState: RemoteStateSnapshot;
@@ -80,9 +63,8 @@ export interface RemoteAccessModalProps {
   onKickAllSessions: () => void;
   onConnectToPeer: (params: {
     deviceId: string;
-    password?: string;
+    password: string;
     relayUrl: string;
-    requestInteractive?: boolean;
   }) => Promise<boolean>;
 }
 
@@ -125,9 +107,7 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
   );
   const targetRelayManualRef = useRef(false);
   const [saveFavorite, setSaveFavorite] = useState(true);
-  const [connectingMode, setConnectingMode] = useState<
-    'password' | 'interactive' | null
-  >(null);
+  const [connecting, setConnecting] = useState(false);
 
   useEffect(() => {
     setDeviceName(remoteState.deviceName);
@@ -201,11 +181,7 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
   const handleToggleHostEnabled = async () => {
     setHostErr(null);
     setHostFeedback(null);
-    const allowsInteractive =
-      remoteState.accessMode === 'interactive' ||
-      remoteState.accessMode === 'both';
-
-    if (!remoteState.hostEnabled && !remoteState.hasPassword && !allowsInteractive) {
+    if (!remoteState.hostEnabled && !remoteState.hasPassword) {
       if (newPassword.length >= 6) {
         const cleanHostRelay = relayUrl.trim()
           ? normalizeRelayHttpUrl(relayUrl) || relayUrl.trim()
@@ -220,7 +196,7 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
         return;
       }
       setHostErr(
-        'Defina uma senha pessoal (mínimo 6 caracteres) ou mude o modo de acesso para "Aprovação na tela".',
+        'Defina uma senha pessoal (mínimo 6 caracteres) abaixo antes de ativar.',
       );
       return;
     }
@@ -253,7 +229,8 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
     setTargetRelayUrl(rawValue);
   };
 
-  const triggerConnect = async (mode: 'password' | 'interactive') => {
+  const handleConnectSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
     onClearViewerError();
 
     const idLink = parseRemoteWebLink(targetId);
@@ -276,13 +253,12 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
       setTargetRelayUrl(resolvedRelay);
     }
 
-    setConnectingMode(mode);
+    setConnecting(true);
     try {
       const ok = await onConnectToPeer({
         deviceId: resolvedId || targetId,
-        password: mode === 'password' ? targetPassword : '',
+        password: targetPassword,
         relayUrl: resolvedRelay,
-        requestInteractive: mode === 'interactive',
       });
       if (ok) {
         if (saveFavorite) {
@@ -296,13 +272,8 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
         onClose();
       }
     } finally {
-      setConnectingMode(null);
+      setConnecting(false);
     }
-  };
-
-  const handleConnectSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    await triggerConnect(targetPassword.trim() ? 'password' : 'interactive');
   };
 
   const filteredPeers = useMemo(() => {
@@ -378,8 +349,8 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
               NavEasy Remote — Acesso Remoto Completo
             </h3>
             <p className="mt-0.5 text-xs text-ink-muted">
-              Controle total com WebRTC HD, arquivos, chat, quadro branco, modo
-              privacidade, aprovação na tela e modo paralelo.
+              Acesso direto sem supervisão (ID fixo + senha pessoal) com WebRTC
+              HD, arquivos, chat, quadro branco, privacidade e modo paralelo.
             </p>
           </div>
           <button
@@ -479,14 +450,15 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
                   </span>
                 </div>
 
-                {/* Host Enable Toggle */}
+                {/* Unattended Host Toggle */}
                 <div className="mt-3 flex items-center justify-between gap-3 border-t border-line pt-3">
                   <div>
                     <div className="text-xs font-medium text-ink">
-                      Ativar recebimento de conexões remotas neste PC
+                      Permitir acesso remoto sem aprovação na tela
                     </div>
                     <div className="text-[11px] text-ink-muted">
-                      Permite conectar a partir de outro NavEasy ou navegador.
+                      Basta digitar seu ID e sua senha pessoal de outro PC ou
+                      celular.
                     </div>
                   </div>
                   <button
@@ -505,93 +477,6 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
                       }`}
                     />
                   </button>
-                </div>
-
-                {/* AnyDesk Access Mode Selector */}
-                <div className="mt-3 border-t border-line pt-3">
-                  <div className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-ink">
-                    <Shield className="h-3.5 w-3.5 text-accent-text" />
-                    Modo de Autenticação
-                  </div>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {(
-                      [
-                        [
-                          'unattended',
-                          'Somente Senha',
-                          'Acesso direto sem supervisão',
-                        ],
-                        [
-                          'both',
-                          'Senha ou Aceitar',
-                          'Aceita senha OU aprovação na tela',
-                        ],
-                        [
-                          'interactive',
-                          'Sempre Aceitar',
-                          'Sempre mostra Aceitar / Recusar',
-                        ],
-                      ] as Array<[RemoteAccessMode, string, string]>
-                    ).map(([mode, title, desc]) => {
-                      const active = remoteState.accessMode === mode;
-                      return (
-                        <button
-                          key={mode}
-                          type="button"
-                          onClick={() =>
-                            void onUpdateConfig({ accessMode: mode })
-                          }
-                          className={`rounded-lg border p-2 text-left transition ${
-                            active
-                              ? 'border-accent-border bg-accent-soft'
-                              : 'border-line bg-surface hover:bg-elevated'
-                          }`}
-                        >
-                          <div
-                            className={`text-[11px] font-semibold ${
-                              active ? 'text-accent-text' : 'text-ink'
-                            }`}
-                          >
-                            {title}
-                          </div>
-                          <div className="mt-0.5 text-[10px] leading-snug text-ink-muted">
-                            {desc}
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Default Session Permissions Profile */}
-                <div className="mt-3 border-t border-line pt-3">
-                  <div className="mb-1.5 text-[11px] font-medium text-ink">
-                    Permissões padrão para sessões recebidas
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {PERM_LABELS.map(({ key, label }) => {
-                      const enabled = remoteState.defaultPermissions[key];
-                      return (
-                        <button
-                          key={key}
-                          type="button"
-                          onClick={() =>
-                            void onUpdateConfig({
-                              defaultPermissions: { [key]: !enabled },
-                            })
-                          }
-                          className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[10px] font-medium transition ${
-                            enabled
-                              ? 'border-ok-border bg-ok-bg text-ok'
-                              : 'border-line bg-surface text-ink-muted line-through'
-                          }`}
-                        >
-                          {enabled && <Check className="h-2.5 w-2.5" />}
-                          {label}
-                        </button>
-                      );
-                    })}
-                  </div>
                 </div>
 
                 {/* Independent 2nd Mouse Cursor Toggle */}
@@ -977,13 +862,14 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
                   </label>
                   <label className="block">
                     <span className="mb-1 block text-[11px] font-medium text-ink-secondary">
-                      Senha pessoal (vazio = pedir aprovação)
+                      Senha pessoal
                     </span>
                     <input
                       type="password"
                       value={targetPassword}
                       onChange={(e) => setTargetPassword(e.target.value)}
-                      placeholder="Senha fixa ou deixe vazio"
+                      placeholder="Senha do PC remoto"
+                      required
                       className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-xs text-ink placeholder:text-ink-subtle focus:border-accent focus:outline-none"
                     />
                   </label>
@@ -1057,25 +943,11 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
                     Cancelar
                   </button>
                   <button
-                    type="button"
-                    disabled={connectingMode !== null || !targetId.trim()}
-                    onClick={() => void triggerConnect('interactive')}
-                    className="flex items-center gap-1.5 rounded-lg border border-accent-border bg-accent-soft px-3.5 py-1.5 text-xs font-semibold text-accent-text transition hover:bg-accent hover:text-accent-fg disabled:opacity-50"
-                    title="Conectar sem senha — exibe janela Aceitar / Recusar na tela do PC remoto"
-                  >
-                    <Hand className="h-3.5 w-3.5" />
-                    {connectingMode === 'interactive'
-                      ? 'Solicitando...'
-                      : 'Pedir Aprovação'}
-                  </button>
-                  <button
                     type="submit"
-                    disabled={connectingMode !== null}
+                    disabled={connecting}
                     className="rounded-lg bg-accent px-4 py-1.5 text-xs font-semibold text-accent-fg transition hover:bg-accent-hover disabled:opacity-50"
                   >
-                    {connectingMode === 'password'
-                      ? 'Conectando...'
-                      : 'Controlar PC'}
+                    {connecting ? 'Conectando...' : 'Controlar PC'}
                   </button>
                 </div>
               </form>

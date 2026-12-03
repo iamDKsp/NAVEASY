@@ -37,7 +37,6 @@ import {
   type ProfileKind,
   type ProxyConfig,
   type ProxyMode,
-  type RemoteAccessMode,
   type RemoteChallengePayload,
   type RemoteComboId,
   type RemoteConfigUpdateInput,
@@ -47,7 +46,6 @@ import {
   type RemoteFileListResult,
   type RemoteInputEvent,
   type RemoteParallelFramePayload,
-  type RemoteSessionPermissions,
   type RemoteStateSnapshot,
   type RemoteSystemActionId,
   type RemoteSystemInfo,
@@ -189,8 +187,6 @@ export const IPC_CHANNELS = {
   REMOTE_LIST_DISPLAYS: 'naveasy:remote:list-displays',
   REMOTE_CREATE_CHALLENGE: 'naveasy:remote:create-challenge',
   REMOTE_VERIFY_CHALLENGE: 'naveasy:remote:verify-challenge',
-  REMOTE_APPROVE_INTERACTIVE: 'naveasy:remote:approve-interactive',
-  REMOTE_UPDATE_SESSION_PERMISSIONS: 'naveasy:remote:update-session-permissions',
   REMOTE_SET_SESSION_FLAGS: 'naveasy:remote:set-session-flags',
   REMOTE_END_SESSION: 'naveasy:remote:end-session',
   REMOTE_INJECT_INPUT: 'naveasy:remote:inject-input',
@@ -1902,50 +1898,12 @@ const VALID_REMOTE_COMBOS = new Set<RemoteComboId>([
   'del',
 ]);
 
-const VALID_REMOTE_ACCESS_MODES = new Set<RemoteAccessMode>([
-  'unattended',
-  'both',
-  'interactive',
-]);
-
 const VALID_REMOTE_SYSTEM_ACTIONS = new Set<RemoteSystemActionId>([
   'lock-workstation',
   'open-task-manager',
   'restart-pc',
   'cancel-restart',
 ]);
-
-const REMOTE_PERMISSION_KEYS: ReadonlyArray<keyof RemoteSessionPermissions> = [
-  'controlInput',
-  'clipboard',
-  'fileTransfer',
-  'audio',
-  'systemActions',
-  'privacyScreen',
-  'blockHostInput',
-];
-
-export function validateRemotePermissionsPatch(
-  raw: unknown,
-): ValidationResult<Partial<RemoteSessionPermissions>> {
-  if (!isRecord(raw)) {
-    return { ok: false, error: 'Permissions must be an object' };
-  }
-  const out: Partial<RemoteSessionPermissions> = {};
-  for (const key of Object.keys(raw)) {
-    if (
-      !REMOTE_PERMISSION_KEYS.includes(key as keyof RemoteSessionPermissions)
-    ) {
-      return { ok: false, error: `Unknown remote permission key: ${key}` };
-    }
-    const val = raw[key];
-    if (typeof val !== 'boolean') {
-      return { ok: false, error: `Permission "${key}" must be a boolean` };
-    }
-    out[key as keyof RemoteSessionPermissions] = val;
-  }
-  return { ok: true, value: out };
-}
 
 export function validateRemoteSystemAction(
   raw: unknown,
@@ -2058,25 +2016,6 @@ export function validateRemoteConfigUpdate(
       return { ok: false, error: 'hostEnabled must be a boolean' };
     }
     out.hostEnabled = raw.hostEnabled;
-  }
-
-  if (raw.accessMode !== undefined) {
-    if (
-      typeof raw.accessMode !== 'string' ||
-      !VALID_REMOTE_ACCESS_MODES.has(raw.accessMode as RemoteAccessMode)
-    ) {
-      return {
-        ok: false,
-        error: 'accessMode must be "unattended", "both", or "interactive"',
-      };
-    }
-    out.accessMode = raw.accessMode as RemoteAccessMode;
-  }
-
-  if (raw.defaultPermissions !== undefined) {
-    const permRes = validateRemotePermissionsPatch(raw.defaultPermissions);
-    if (!permRes.ok) return permRes;
-    out.defaultPermissions = permRes.value;
   }
 
   if (raw.independentCursor !== undefined) {
@@ -2420,24 +2359,7 @@ export interface NavEasyApi {
     sessionId: string,
     proofHex: string,
     controllerLabel?: string,
-  ): Promise<{
-    ok: boolean;
-    error?: string;
-    permissions?: RemoteSessionPermissions;
-  }>;
-  remoteApproveInteractive(input: {
-    sessionId: string;
-    controllerLabel: string;
-    permissions: Partial<RemoteSessionPermissions>;
-  }): Promise<{
-    ok: boolean;
-    error?: string;
-    permissions?: RemoteSessionPermissions;
-  }>;
-  remoteUpdateSessionPermissions(
-    sessionId: string,
-    patch: Partial<RemoteSessionPermissions>,
-  ): Promise<{ ok: boolean; permissions?: RemoteSessionPermissions }>;
+  ): Promise<{ ok: boolean; error?: string }>;
   remoteSetSessionFlags(
     sessionId: string,
     flags: { lockOnDisconnect?: boolean },
