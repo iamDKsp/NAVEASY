@@ -935,6 +935,8 @@ export interface InstallWebAppInput {
 
 export type RemoteTargetKind = 'screen' | 'virtual-browser' | 'tab' | 'webapp';
 
+export type RemoteClientProfile = 'desktop' | 'mobile';
+
 export type RemoteQualityPreset = 'auto' | 'best' | 'speed';
 
 export type RemoteViewMode = 'fit' | 'original' | 'stretch';

@@ -12,10 +12,12 @@ import {
   Monitor,
   MousePointer2,
   Power,
+  QrCode,
   RefreshCw,
   Search,
   Server,
   ShieldCheck,
+  Smartphone,
   Star,
   Trash2,
   Wifi,
@@ -31,6 +33,7 @@ import type {
   RemoteStateSnapshot,
 } from '@shared/types';
 import type { RelayConnectionStatus } from '../hooks/useRemoteAccess';
+import { generateQrMatrix, qrMatrixToSvgPath } from '../utils/qrCode';
 import { formatSessionDuration } from '../utils/remoteHelpers';
 
 export {
@@ -92,6 +95,7 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
   const [hostFeedback, setHostFeedback] = useState<string | null>(null);
   const [hostErr, setHostErr] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<'id' | 'link' | null>(null);
+  const [showQrCode, setShowQrCode] = useState(false);
 
   // Connect & Address Book state
   const [bookFilter, setBookFilter] = useState<'all' | 'favorites' | 'recent'>(
@@ -137,6 +141,11 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
   const quickWebLink = effectiveRelay
     ? `${effectiveRelay.replace(/\/+$/, '')}/?id=${remoteState.deviceId}`
     : '';
+  const qrSvg = useMemo(() => {
+    if (!showQrCode || !quickWebLink) return null;
+    const matrix = generateQrMatrix(quickWebLink);
+    return matrix ? qrMatrixToSvgPath(matrix, 4) : null;
+  }, [showQrCode, quickWebLink]);
 
   const copyText = (text: string, key: 'id' | 'link') => {
     if (!text) return;
@@ -538,27 +547,88 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
                   </div>
                 )}
 
-                {/* Quick web link */}
+                {/* Quick web link + Mobile QR Code */}
                 {quickWebLink && (
-                  <div className="mt-3 flex items-center justify-between gap-2 rounded-lg border border-line bg-surface px-2.5 py-2">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <Link2 className="h-3.5 w-3.5 shrink-0 text-accent-text" />
-                      <div className="min-w-0">
-                        <div className="text-[10px] font-medium text-ink-muted">
-                          Link rápido (abrir no celular ou outro navegador)
-                        </div>
-                        <div className="truncate font-mono text-[11px] text-ink">
-                          {quickWebLink}
+                  <div className="mt-3 rounded-lg border border-line bg-surface px-2.5 py-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <Link2 className="h-3.5 w-3.5 shrink-0 text-accent-text" />
+                        <div className="min-w-0">
+                          <div className="text-[10px] font-medium text-ink-muted">
+                            Link rápido (abrir no celular ou outro navegador)
+                          </div>
+                          <div className="truncate font-mono text-[11px] text-ink">
+                            {quickWebLink}
+                          </div>
                         </div>
                       </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <button
+                          type="button"
+                          data-remote-qr-toggle="true"
+                          onClick={() => setShowQrCode((prev) => !prev)}
+                          className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition ${
+                            showQrCode
+                              ? 'border-accent-border bg-accent-soft text-accent-text'
+                              : 'border-line bg-canvas text-ink-secondary hover:bg-elevated hover:text-ink'
+                          }`}
+                          title="Mostrar QR Code para abrir direto no celular"
+                        >
+                          <QrCode className="h-3.5 w-3.5" />
+                          QR Celular
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => copyText(quickWebLink, 'link')}
+                          className="shrink-0 rounded-md bg-accent-soft px-2.5 py-1 text-[11px] font-medium text-accent-text transition hover:bg-accent hover:text-accent-fg"
+                        >
+                          {copiedKey === 'link' ? 'Copiado!' : 'Copiar link'}
+                        </button>
+                      </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => copyText(quickWebLink, 'link')}
-                      className="shrink-0 rounded-md bg-accent-soft px-2.5 py-1 text-[11px] font-medium text-accent-text transition hover:bg-accent hover:text-accent-fg"
-                    >
-                      {copiedKey === 'link' ? 'Copiado!' : 'Copiar link'}
-                    </button>
+
+                    {showQrCode && qrSvg && (
+                      <div
+                        data-remote-qr-panel="true"
+                        className="mt-2.5 flex flex-wrap items-center gap-3.5 border-t border-line pt-2.5"
+                      >
+                        <div className="shrink-0 rounded-lg bg-white p-2 shadow-sm">
+                          <svg
+                            viewBox={`0 0 ${qrSvg.viewBoxSize} ${qrSvg.viewBoxSize}`}
+                            width="136"
+                            height="136"
+                            shapeRendering="crispEdges"
+                            role="img"
+                            aria-label="QR Code para acesso remoto pelo celular"
+                          >
+                            <rect
+                              width={qrSvg.viewBoxSize}
+                              height={qrSvg.viewBoxSize}
+                              fill="#ffffff"
+                            />
+                            <path d={qrSvg.pathD} fill="#050505" />
+                          </svg>
+                        </div>
+                        <div className="min-w-0 flex-1 space-y-1.5 text-[11px] text-ink-muted">
+                          <div className="flex items-center gap-1.5 font-semibold text-ink">
+                            <Smartphone className="h-3.5 w-3.5 text-accent-text" />
+                            Escaneie com a câmera do celular
+                          </div>
+                          <p className="leading-relaxed">
+                            Abre o cliente web mobile já com o ID{' '}
+                            <span className="font-mono text-ink">
+                              {remoteState.formattedDeviceId}
+                            </span>{' '}
+                            preenchido — basta digitar sua senha pessoal.
+                          </p>
+                          <p className="text-[10px] text-ink-subtle">
+                            Dica: no celular você tem Trackpad virtual, zoom com
+                            pinça, rolagem com 2 dedos, teclado ao vivo e modo
+                            Rápido 4G.
+                          </p>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

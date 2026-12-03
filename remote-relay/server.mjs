@@ -10,6 +10,17 @@ const __dirname = path.dirname(__filename);
 
 const DEVICE_ID_RE = /^[a-z0-9]{6,20}$/i;
 const KEEP_ALIVE_MS = 25000;
+const MAX_RELAY_FRAME_BACKLOG_BYTES = 512 * 1024;
+const PWA_MANIFEST_JSON = JSON.stringify({
+  name: 'NavEasy Remote',
+  short_name: 'NavEasy',
+  description: 'Acesso remoto pessoal criptografado — by Teltech',
+  start_url: '/',
+  display: 'standalone',
+  background_color: '#050505',
+  theme_color: '#050505',
+  orientation: 'any',
+});
 
 function normalizeDeviceId(raw) {
   return String(raw || '')
@@ -82,6 +93,15 @@ export function createRelayServer(options = {}) {
     if (!msg || typeof msg !== 'object' || typeof msg.type !== 'string') return;
 
     switch (msg.type) {
+      case 'ping': {
+        ws.isAlive = true;
+        ws.sendJson({
+          type: 'pong',
+          ts: typeof msg.ts === 'number' ? msg.ts : Date.now(),
+        });
+        return;
+      }
+
       case 'host-register': {
         const deviceId = normalizeDeviceId(msg.deviceId);
         if (!DEVICE_ID_RE.test(deviceId)) {
@@ -133,6 +153,7 @@ export function createRelayServer(options = {}) {
           type: 'auth-request',
           sessionId,
           controllerLabel: String(msg.controllerLabel || 'Cliente Remoto').slice(0, 48),
+          clientProfile: msg.clientProfile === 'mobile' ? 'mobile' : 'desktop',
         });
         return;
       }
@@ -162,6 +183,14 @@ export function createRelayServer(options = {}) {
         // Strictly authenticated Host -> Controller (automatic WSS fallback when P2P ICE is blocked)
         const sess = sessions.get(msg.sessionId);
         if (!sess || !sess.authenticated || sess.hostWs !== ws) return;
+        if (
+          msg.type === 'relay-frame' &&
+          sess.controllerWs.socket &&
+          sess.controllerWs.socket.writableLength > MAX_RELAY_FRAME_BACKLOG_BYTES
+        ) {
+          // Drop stale video frame under severe mobile backpressure to avoid multi-second lag queues
+          return;
+        }
         sess.controllerWs.sendJson(msg);
         return;
       }
@@ -239,6 +268,15 @@ export function createRelayServer(options = {}) {
         'Access-Control-Allow-Origin': '*',
       });
       res.end(JSON.stringify({ iceServers }));
+      return;
+    }
+
+    if (req.method === 'GET' && reqUrl.pathname === '/manifest.webmanifest') {
+      res.writeHead(200, {
+        'Content-Type': 'application/manifest+json; charset=utf-8',
+        'Cache-Control': 'no-store',
+      });
+      res.end(PWA_MANIFEST_JSON);
       return;
     }
 

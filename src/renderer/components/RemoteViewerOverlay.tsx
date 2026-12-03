@@ -231,30 +231,54 @@ export const RemoteViewerOverlay: React.FC<RemoteViewerOverlayProps> = ({
     };
   }, []);
 
-  // Relay fallback JPEG frame renderer
+  // Relay fallback JPEG frame renderer (with latest-frame queue so final static frame is never lost)
   useEffect(() => {
     if (!registerFallbackFrameHandler) return;
-    registerFallbackFrameHandler((frame) => {
+    let pendingFrame: RemoteFallbackFrame | null = null;
+    const renderFrame = (frame: RemoteFallbackFrame) => {
       const canvas = canvasRef.current;
-      if (!canvas || canvasDecodingRef.current) return;
+      if (!canvas) {
+        canvasDecodingRef.current = false;
+        return;
+      }
       const ctx = canvas.getContext('2d');
-      if (!ctx) return;
+      if (!ctx) {
+        canvasDecodingRef.current = false;
+        return;
+      }
       canvasDecodingRef.current = true;
       const img = new Image();
+      const finish = () => {
+        const next = pendingFrame;
+        pendingFrame = null;
+        if (next) {
+          renderFrame(next);
+        } else {
+          canvasDecodingRef.current = false;
+        }
+      };
       img.onload = () => {
         if (canvas.width !== frame.w || canvas.height !== frame.h) {
           canvas.width = frame.w;
           canvas.height = frame.h;
         }
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        canvasDecodingRef.current = false;
+        finish();
       };
-      img.onerror = () => {
-        canvasDecodingRef.current = false;
-      };
+      img.onerror = finish;
       img.src = `data:image/jpeg;base64,${frame.jpeg}`;
+    };
+
+    registerFallbackFrameHandler((frame) => {
+      if (canvasDecodingRef.current) {
+        pendingFrame = frame;
+        return;
+      }
+      renderFrame(frame);
     });
     return () => {
+      pendingFrame = null;
+      canvasDecodingRef.current = false;
       registerFallbackFrameHandler(null);
     };
   }, [registerFallbackFrameHandler]);

@@ -2,10 +2,22 @@ import crypto from 'node:crypto';
 import http from 'node:http';
 import type net from 'node:net';
 import os from 'node:os';
+import webClientHtml from '../../remote-relay/web-client.html?raw';
 
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const MAX_PAYLOAD_BYTES = 1024 * 1024;
+const MAX_RELAY_FRAME_BACKLOG_BYTES = 512 * 1024;
 const DEVICE_ID_RE = /^[a-z0-9]{6,20}$/i;
+const PWA_MANIFEST_JSON = JSON.stringify({
+  name: 'NavEasy Remote',
+  short_name: 'NavEasy',
+  description: 'Acesso remoto pessoal criptografado — by Teltech',
+  start_url: '/',
+  display: 'standalone',
+  background_color: '#050505',
+  theme_color: '#050505',
+  orientation: 'any',
+});
 
 function encodeFrame(opcode: number, payload: Buffer = Buffer.alloc(0)): Buffer {
   const len = payload.length;
@@ -227,8 +239,25 @@ export class LocalLanRelayServer {
         );
         return;
       }
-      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
-      res.end('NavEasy Local LAN Relay ativo (conecte via ws://<IP>:<porta>/ws no NavEasy).');
+      if (reqUrl.pathname === '/manifest.webmanifest') {
+        res.writeHead(200, {
+          'Content-Type': 'application/manifest+json; charset=utf-8',
+          'Cache-Control': 'no-store',
+        });
+        res.end(PWA_MANIFEST_JSON);
+        return;
+      }
+      if (reqUrl.pathname === '/' || reqUrl.pathname === '/index.html') {
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+        });
+        res.end(webClientHtml);
+        return;
+      }
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Not found');
     });
 
     server.on('upgrade', (req, socket) => {
@@ -295,6 +324,13 @@ export class LocalLanRelayServer {
       return;
     }
     const type = String(msg.type || '');
+    if (type === 'ping') {
+      peer.sendJson({
+        type: 'pong',
+        ts: typeof msg.ts === 'number' ? msg.ts : Date.now(),
+      });
+      return;
+    }
     if (type === 'host-register') {
       const id = String(msg.deviceId || '')
         .replace(/[^a-z0-9]/gi, '')
@@ -331,6 +367,7 @@ export class LocalLanRelayServer {
         type: 'auth-request',
         sessionId,
         controllerLabel: String(msg.controllerLabel || 'Cliente Remoto').slice(0, 48),
+        clientProfile: msg.clientProfile === 'mobile' ? 'mobile' : 'desktop',
       });
       return;
     }
@@ -360,6 +397,12 @@ export class LocalLanRelayServer {
       sess.authenticated &&
       sess.host === peer
     ) {
+      if (
+        type === 'relay-frame' &&
+        sess.controller.socket.writableLength > MAX_RELAY_FRAME_BACKLOG_BYTES
+      ) {
+        return;
+      }
       sess.controller.sendJson(msg);
       return;
     }

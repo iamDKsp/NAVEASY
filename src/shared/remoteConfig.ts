@@ -1,3 +1,5 @@
+import type { RemoteClientProfile, RemoteQualityPreset } from './types';
+
 export const DEFAULT_REMOTE_RELAY_URL =
   'https://relay-production-03c9d334.up.railway.app';
 
@@ -150,4 +152,224 @@ export function buildControllerRelayCandidates(
     }
   }
   return candidates;
+}
+
+export interface RemoteStreamProfile {
+  preset: RemoteQualityPreset;
+  clientProfile: RemoteClientProfile;
+  /** WebRTC target bitrates in kbps (for SDP) and bps (for RTCRtpSender) */
+  minBitrateKbps: number;
+  startBitrateKbps: number;
+  maxBitrateKbps: number;
+  maxBitrate: number;
+  maxFramerate: number;
+  scaleResolutionDownBy: number;
+  degradationPreference: 'maintain-resolution' | 'balanced' | 'maintain-framerate';
+  /** WSS Relay JPEG fallback parameters */
+  relayMaxWidth: number;
+  relayJpegQuality: number;
+  relayIntervalMs: number;
+  relayMaxInFlight: number;
+}
+
+export function normalizeRemoteClientProfile(raw: unknown): RemoteClientProfile {
+  return raw === 'mobile' ? 'mobile' : 'desktop';
+}
+
+export function normalizeRemoteQualityPreset(raw: unknown): RemoteQualityPreset {
+  if (raw === 'best' || raw === 'speed' || raw === 'auto') {
+    return raw;
+  }
+  return 'auto';
+}
+
+/**
+ * Resolves WebRTC + WSS Relay streaming budgets tailored to both user-selected
+ * quality preset (`auto` | `best` | `speed`) and client form-factor (`mobile` | `desktop`).
+ * Mobile clients use gentler startup/min bitrates so 4G/5G and TCP-TURN never choke.
+ */
+export function resolveRemoteStreamProfile(
+  preset: RemoteQualityPreset = 'auto',
+  clientProfile: RemoteClientProfile = 'desktop',
+): RemoteStreamProfile {
+  const isMobile = clientProfile === 'mobile';
+  if (preset === 'speed') {
+    const maxKbps = isMobile ? 1400 : 1800;
+    return {
+      preset,
+      clientProfile,
+      minBitrateKbps: 180,
+      startBitrateKbps: isMobile ? 550 : 750,
+      maxBitrateKbps: maxKbps,
+      maxBitrate: maxKbps * 1000,
+      maxFramerate: isMobile ? 20 : 28,
+      scaleResolutionDownBy: isMobile ? 1.5 : 1.35,
+      degradationPreference: 'maintain-framerate',
+      relayMaxWidth: isMobile ? 960 : 1024,
+      relayJpegQuality: isMobile ? 0.52 : 0.58,
+      relayIntervalMs: isMobile ? 95 : 70,
+      relayMaxInFlight: 2,
+    };
+  }
+  if (preset === 'best') {
+    const maxKbps = isMobile ? 5500 : 9000;
+    return {
+      preset,
+      clientProfile,
+      minBitrateKbps: isMobile ? 450 : 1000,
+      startBitrateKbps: isMobile ? 2000 : 3500,
+      maxBitrateKbps: maxKbps,
+      maxBitrate: maxKbps * 1000,
+      maxFramerate: 30,
+      scaleResolutionDownBy: 1,
+      degradationPreference: 'maintain-resolution',
+      relayMaxWidth: isMobile ? 1440 : 1600,
+      relayJpegQuality: isMobile ? 0.76 : 0.84,
+      relayIntervalMs: isMobile ? 75 : 60,
+      relayMaxInFlight: isMobile ? 2 : 3,
+    };
+  }
+  // 'auto' (Balanced): mobile-friendly defaults prevent 4G/TCP-TURN stalls
+  const maxKbps = isMobile ? 3200 : 5500;
+  return {
+    preset: 'auto',
+    clientProfile,
+    minBitrateKbps: isMobile ? 250 : 600,
+    startBitrateKbps: isMobile ? 1200 : 2500,
+    maxBitrateKbps: maxKbps,
+    maxBitrate: maxKbps * 1000,
+    maxFramerate: isMobile ? 24 : 30,
+    scaleResolutionDownBy: 1,
+    degradationPreference: 'balanced',
+    relayMaxWidth: isMobile ? 1120 : 1440,
+    relayJpegQuality: isMobile ? 0.64 : 0.74,
+    relayIntervalMs: isMobile ? 85 : 65,
+    relayMaxInFlight: isMobile ? 2 : 3,
+  };
+}
+
+const REAL_VIDEO_CODECS = new Set(['vp8', 'vp9', 'h264', 'av1']);
+
+/**
+ * Safely tunes video bitrate hints in an SDP strictly on real video codecs
+ * (VP8, VP9, H264, AV1) — never touching auxiliary RTX/RED/ULPFEC payload lines
+ * (whose `a=fmtp:<pt> apt=...` lines can break mobile WebKit/Safari negotiation).
+ */
+export function tuneVideoSdpForProfile(
+  sdp: string | undefined,
+  profile: RemoteStreamProfile,
+): string | undefined {
+  if (!sdp) return sdp;
+  const lineSep = sdp.includes('\r\n') ? '\r\n' : '\n';
+  const lines = sdp.split(/\r?\n/);
+
+  const videoCodecPts = new Set<string>();
+  const existingFmtpPts = new Set<string>();
+  let inVideo = false;
+  for (const line of lines) {
+    if (line.startsWith('m=video ')) {
+      inVideo = true;
+      continue;
+    }
+    if (line.startsWith('m=')) {
+      inVideo = false;
+      continue;
+    }
+    if (!inVideo) continue;
+
+    const rtpmapMatch = /^a=rtpmap:(\d+)\s+([a-z0-9-]+)\//i.exec(line);
+    if (rtpmapMatch && REAL_VIDEO_CODECS.has(rtpmapMatch[2].toLowerCase())) {
+      videoCodecPts.add(rtpmapMatch[1]);
+    }
+    const fmtpMatch = /^a=fmtp:(\d+)\s+/i.exec(line);
+    if (fmtpMatch) {
+      existingFmtpPts.add(fmtpMatch[1]);
+    }
+  }
+
+  const bitrateParams =
+    `x-google-min-bitrate=${profile.minBitrateKbps};` +
+    `x-google-start-bitrate=${profile.startBitrateKbps};` +
+    `x-google-max-bitrate=${profile.maxBitrateKbps}`;
+
+  const out: string[] = [];
+  inVideo = false;
+  let injectedBandwidth = false;
+  for (const line of lines) {
+    if (line.startsWith('m=video ')) {
+      inVideo = true;
+      injectedBandwidth = false;
+      out.push(line);
+      continue;
+    }
+    if (line.startsWith('m=')) {
+      inVideo = false;
+      out.push(line);
+      continue;
+    }
+    if (inVideo && line.startsWith('b=AS:')) {
+      if (!injectedBandwidth) {
+        out.push(`b=AS:${profile.maxBitrateKbps}`);
+        injectedBandwidth = true;
+      }
+      continue;
+    }
+    if (inVideo && line.startsWith('c=IN ')) {
+      out.push(line);
+      if (!injectedBandwidth) {
+        out.push(`b=AS:${profile.maxBitrateKbps}`);
+        injectedBandwidth = true;
+      }
+      continue;
+    }
+    if (inVideo) {
+      const fmtpMatch = /^a=fmtp:(\d+)\s+(.+)$/i.exec(line);
+      if (fmtpMatch && videoCodecPts.has(fmtpMatch[1])) {
+        const pt = fmtpMatch[1];
+        const cleaned = fmtpMatch[2]
+          .replace(/(?:^|;)x-google-(?:min|start|max)-bitrate=\d+/gi, '')
+          .replace(/^;+|;+$/g, '');
+        out.push(
+          cleaned
+            ? `a=fmtp:${pt} ${cleaned};${bitrateParams}`
+            : `a=fmtp:${pt} ${bitrateParams}`,
+        );
+        continue;
+      }
+
+      const rtpmapMatch = /^a=rtpmap:(\d+)\s+([a-z0-9-]+)\//i.exec(line);
+      if (
+        rtpmapMatch &&
+        videoCodecPts.has(rtpmapMatch[1]) &&
+        !existingFmtpPts.has(rtpmapMatch[1])
+      ) {
+        out.push(line);
+        out.push(`a=fmtp:${rtpmapMatch[1]} ${bitrateParams}`);
+        existingFmtpPts.add(rtpmapMatch[1]);
+        continue;
+      }
+    }
+    out.push(line);
+  }
+
+  return out.join(lineSep);
+}
+
+/**
+ * Lightweight normalized mean absolute luma difference (0..255) between two
+ * small frame signature buffers so static screens skip redundant Relay JPEG sends.
+ */
+export function computeFrameSignatureDiff(
+  prev: Uint8Array | null,
+  next: Uint8Array,
+): number {
+  if (!prev || prev.length !== next.length || next.length === 0) {
+    return 255;
+  }
+  let sum = 0;
+  for (let i = 0; i < next.length; i += 1) {
+    const d = prev[i] - next[i];
+    sum += d < 0 ? -d : d;
+  }
+  return sum / next.length;
 }

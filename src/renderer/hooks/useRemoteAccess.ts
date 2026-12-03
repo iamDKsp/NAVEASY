@@ -1,12 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   buildControllerRelayCandidates,
+  computeFrameSignatureDiff,
   normalizeRelayHttpUrl,
+  normalizeRemoteClientProfile,
   parseRemoteWebLink,
   relayHttpToWsBase,
+  resolveRemoteStreamProfile,
+  tuneVideoSdpForProfile,
 } from '@shared/remoteConfig';
 import type {
   RemoteChatMessage,
+  RemoteClientProfile,
   RemoteComboId,
   RemoteConfigUpdateInput,
   RemoteDisplayInfo,
@@ -22,11 +27,7 @@ import type {
   RemoteWhiteboardStroke,
   RemoteViewerStats,
 } from '@shared/types';
-import {
-  base64ToUint8,
-  REMOTE_QUALITY_PROFILES,
-  uint8ToBase64,
-} from '../utils/remoteHelpers';
+import { base64ToUint8, uint8ToBase64 } from '../utils/remoteHelpers';
 
 export type RelayConnectionStatus =
   | 'idle'
@@ -93,9 +94,15 @@ const DEFAULT_ICE_SERVERS: RTCIceServer[] = [
   },
 ];
 
-const HOST_ICE_FALLBACK_TIMEOUT_MS = 12000;
-const VIEWER_ICE_FALLBACK_TIMEOUT_MS = 13000;
-const WEBRTC_DISCONNECT_GRACE_MS = 6000;
+const HOST_ICE_FALLBACK_TIMEOUT_MS = 6500;
+const HOST_ICE_GATHER_FALLBACK_MS = 2800;
+const VIEWER_ICE_FALLBACK_TIMEOUT_MS = 7500;
+const WEBRTC_DISCONNECT_GRACE_MS = 4500;
+const FALLBACK_DIFF_W = 48;
+const FALLBACK_DIFF_H = 27;
+const FALLBACK_DIFF_THRESHOLD = 1.25;
+const FALLBACK_STATIC_REFRESH_MS = 1200;
+const FALLBACK_INPUT_BOOST_MS = 350;
 const ICE_CONFIG_TIMEOUT_MS = 3500;
 const CONTROLLER_HANDSHAKE_TIMEOUT_MS = 10000;
 const FALLBACK_RELAY_HANDSHAKE_TIMEOUT_MS = 5000;
@@ -224,52 +231,16 @@ async function captureDesktopDisplayStream(
   return stream;
 }
 
-function boostVideoSdpForHd(sdp?: string): string | undefined {
-  if (!sdp) return sdp;
-  const lines = sdp.split('\r\n');
-  const out: string[] = [];
-  let inVideo = false;
-  for (const line of lines) {
-    if (line.startsWith('m=video ')) {
-      inVideo = true;
-      out.push(line);
-      continue;
-    }
-    if (line.startsWith('m=')) {
-      inVideo = false;
-      out.push(line);
-      continue;
-    }
-    if (inVideo && line.startsWith('c=IN ')) {
-      out.push(line);
-      out.push('b=AS:8000');
-      continue;
-    }
-    if (
-      inVideo &&
-      line.startsWith('a=fmtp:') &&
-      !line.includes('x-google-start-bitrate')
-    ) {
-      out.push(
-        `${line};x-google-min-bitrate=1500;x-google-start-bitrate=3500;x-google-max-bitrate=8000`,
-      );
-      continue;
-    }
-    out.push(line);
-  }
-  return out.join('\r\n');
-}
-
 function tuneVideoSenderForQuality(
   pc: RTCPeerConnection,
   preset: RemoteQualityPreset = 'auto',
+  clientProfile: RemoteClientProfile = 'desktop',
 ): void {
   const sender = pc
     .getSenders()
     .find((s) => s.track && s.track.kind === 'video');
   if (!sender || typeof sender.getParameters !== 'function') return;
-  const profile =
-    REMOTE_QUALITY_PROFILES[preset] ?? REMOTE_QUALITY_PROFILES.auto;
+  const profile = resolveRemoteStreamProfile(preset, clientProfile);
   try {
     const params = sender.getParameters();
     if (!params.encodings || params.encodings.length === 0) {
@@ -288,6 +259,7 @@ function tuneVideoSenderForQuality(
 interface ActiveHostPeer {
   sessionId: string;
   controllerLabel: string;
+  clientProfile: RemoteClientProfile;
   ws: WebSocket;
   pc: RTCPeerConnection;
   dc: RTCDataChannel | null;
@@ -309,6 +281,10 @@ interface ActiveHostPeer {
   fallbackVideoEl: HTMLVideoElement | null;
   fallbackCanvas: HTMLCanvasElement | null;
   fallbackCtx: CanvasRenderingContext2D | null;
+  fallbackDiffCanvas: HTMLCanvasElement | null;
+  fallbackDiffCtx: CanvasRenderingContext2D | null;
+  fallbackPrevSig: Uint8Array | null;
+  fallbackLastInputAt: number;
   fallbackSeq: number;
   fallbackAckSeq: number;
   fallbackLastSentAt: number;
@@ -356,6 +332,9 @@ function stopPeerFallbackLoop(peer: ActiveHostPeer): void {
   }
   peer.fallbackCanvas = null;
   peer.fallbackCtx = null;
+  peer.fallbackDiffCanvas = null;
+  peer.fallbackDiffCtx = null;
+  peer.fallbackPrevSig = null;
 }
 
 export function useRemoteAccess(options: {
@@ -405,6 +384,9 @@ export function useRemoteAccess(options: {
   const hostWsRef = useRef<WebSocket | null>(null);
   const hostPeersRef = useRef<Map<string, ActiveHostPeer>>(new Map());
   const pendingAuthLabelsRef = useRef<Map<string, string>>(new Map());
+  const pendingAuthProfilesRef = useRef<Map<string, RemoteClientProfile>>(
+    new Map(),
+  );
   const reconnectTimerRef = useRef<number | null>(null);
   const independentCursorRef = useRef<boolean>(remoteState.independentCursor);
   const deviceNameRef = useRef(remoteState.deviceName);
@@ -626,6 +608,7 @@ export function useRemoteAccess(options: {
 
   const teardownHostPeer = useCallback((sessionId: string) => {
     pendingAuthLabelsRef.current.delete(sessionId);
+    pendingAuthProfilesRef.current.delete(sessionId);
     const peer = hostPeersRef.current.get(sessionId);
     if (peer) {
       hostPeersRef.current.delete(sessionId);
@@ -666,6 +649,7 @@ export function useRemoteAccess(options: {
 
   const teardownAllHostPeers = useCallback(() => {
     pendingAuthLabelsRef.current.clear();
+    pendingAuthProfilesRef.current.clear();
     const ids = Array.from(hostPeersRef.current.keys());
     for (const id of ids) {
       teardownHostPeer(id);
@@ -744,6 +728,14 @@ export function useRemoteAccess(options: {
       peerRecord.fallbackCanvas = canvas;
       peerRecord.fallbackCtx = ctx;
 
+      const diffCanvas = document.createElement('canvas');
+      diffCanvas.width = FALLBACK_DIFF_W;
+      diffCanvas.height = FALLBACK_DIFF_H;
+      const diffCtx = diffCanvas.getContext('2d', { willReadFrequently: true });
+      peerRecord.fallbackDiffCanvas = diffCanvas;
+      peerRecord.fallbackDiffCtx = diffCtx;
+      peerRecord.fallbackPrevSig = null;
+
       const video = document.createElement('video');
       video.muted = true;
       video.playsInline = true;
@@ -767,12 +759,20 @@ export function useRemoteAccess(options: {
         ) {
           return;
         }
-        const profile =
-          REMOTE_QUALITY_PROFILES[peerRecord.quality] ??
-          REMOTE_QUALITY_PROFILES.auto;
-        if (peerRecord.ws.bufferedAmount > 512 * 1024) return;
+        const now = Date.now();
+        const profile = resolveRemoteStreamProfile(
+          peerRecord.quality,
+          peerRecord.clientProfile,
+        );
+        if (now - peerRecord.fallbackLastSentAt < profile.relayIntervalMs) {
+          return;
+        }
+        if (peerRecord.ws.bufferedAmount > 256 * 1024) return;
         const inFlight = peerRecord.fallbackSeq - peerRecord.fallbackAckSeq;
-        if (inFlight >= 4 && Date.now() - peerRecord.fallbackLastSentAt < 650) {
+        if (
+          inFlight >= profile.relayMaxInFlight &&
+          now - peerRecord.fallbackLastSentAt < 500
+        ) {
           return;
         }
 
@@ -811,6 +811,49 @@ export function useRemoteAccess(options: {
 
         if (!drawSource || sw < 16 || sh < 16) return;
 
+        // Lightweight static-screen deduplication to save mobile 4G bandwidth & CPU
+        let curSig: Uint8Array | null = null;
+        if (peerRecord.fallbackDiffCtx && peerRecord.fallbackDiffCanvas) {
+          try {
+            peerRecord.fallbackDiffCtx.drawImage(
+              drawSource,
+              0,
+              0,
+              FALLBACK_DIFF_W,
+              FALLBACK_DIFF_H,
+            );
+            const rgba = peerRecord.fallbackDiffCtx.getImageData(
+              0,
+              0,
+              FALLBACK_DIFF_W,
+              FALLBACK_DIFF_H,
+            ).data;
+            const n = FALLBACK_DIFF_W * FALLBACK_DIFF_H;
+            curSig = new Uint8Array(n);
+            for (let i = 0; i < n; i += 1) {
+              const o = i * 4;
+              curSig[i] = (rgba[o] * 3 + rgba[o + 1] * 6 + rgba[o + 2]) / 10;
+            }
+            const diff = computeFrameSignatureDiff(
+              peerRecord.fallbackPrevSig,
+              curSig,
+            );
+            const recentlyInteracted =
+              now - peerRecord.fallbackLastInputAt < FALLBACK_INPUT_BOOST_MS;
+            const staleHeartbeat =
+              now - peerRecord.fallbackLastSentAt >= FALLBACK_STATIC_REFRESH_MS;
+            if (
+              diff < FALLBACK_DIFF_THRESHOLD &&
+              !recentlyInteracted &&
+              !staleHeartbeat
+            ) {
+              return;
+            }
+          } catch {
+            // Fall through and encode normally
+          }
+        }
+
         const scale =
           sw > profile.relayMaxWidth ? profile.relayMaxWidth / sw : 1;
         const tw = Math.max(2, Math.round(sw * scale));
@@ -824,17 +867,26 @@ export function useRemoteAccess(options: {
           peerRecord.fallbackCanvas.height = th;
         }
 
+        // Adapt JPEG quality gently when link has queued bytes or frames in flight
+        const effectiveQuality =
+          inFlight >= 2 || peerRecord.ws.bufferedAmount > 96 * 1024
+            ? Math.max(0.45, profile.relayJpegQuality - 0.1)
+            : profile.relayJpegQuality;
+
         try {
           peerRecord.fallbackCtx.drawImage(drawSource, 0, 0, tw, th);
           const dataUrl = peerRecord.fallbackCanvas.toDataURL(
             'image/jpeg',
-            profile.relayJpegQuality,
+            effectiveQuality,
           );
           const commaIdx = dataUrl.indexOf(',');
           const jpeg = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : '';
           if (jpeg && jpeg.length < 900_000) {
             peerRecord.fallbackSeq += 1;
-            peerRecord.fallbackLastSentAt = Date.now();
+            peerRecord.fallbackLastSentAt = now;
+            if (curSig) {
+              peerRecord.fallbackPrevSig = curSig;
+            }
             peerRecord.ws.send(
               JSON.stringify({
                 type: 'relay-frame',
@@ -849,7 +901,7 @@ export function useRemoteAccess(options: {
         } catch {
           // Ignore transient draw/encode errors
         }
-      }, 55);
+      }, 25);
     };
 
     const handleHostControlCommand = async (
@@ -872,11 +924,27 @@ export function useRemoteAccess(options: {
           cmd.preset === 'speed')
       ) {
         peerRecord.quality = cmd.preset;
-        tuneVideoSenderForQuality(peerRecord.pc, cmd.preset);
+        peerRecord.fallbackPrevSig = null;
+        tuneVideoSenderForQuality(
+          peerRecord.pc,
+          cmd.preset,
+          peerRecord.clientProfile,
+        );
         sendHostMeta(peerRecord, {
           type: 'quality-applied',
           preset: cmd.preset,
         });
+        return;
+      }
+
+      if (cmd.t === 'client-profile') {
+        peerRecord.clientProfile = normalizeRemoteClientProfile(cmd.profile);
+        peerRecord.fallbackPrevSig = null;
+        tuneVideoSenderForQuality(
+          peerRecord.pc,
+          peerRecord.quality,
+          peerRecord.clientProfile,
+        );
         return;
       }
 
@@ -1180,8 +1248,13 @@ export function useRemoteAccess(options: {
               peerRecord.lastParallelUrl = started.url || '';
               if (sender) {
                 await sender.replaceTrack(nextTrack).catch(() => {});
-                tuneVideoSenderForQuality(peerRecord.pc, peerRecord.quality);
+                tuneVideoSenderForQuality(
+                  peerRecord.pc,
+                  peerRecord.quality,
+                  peerRecord.clientProfile,
+                );
               }
+              peerRecord.fallbackPrevSig = null;
               peerRecord.stream?.getVideoTracks().forEach((t) => t.stop());
               peerRecord.stream = nextStream;
               const latestDisplays = await api.remoteListDisplays();
@@ -1217,8 +1290,13 @@ export function useRemoteAccess(options: {
           if (nextTrack) {
             if (sender) {
               await sender.replaceTrack(nextTrack).catch(() => {});
-              tuneVideoSenderForQuality(peerRecord.pc, peerRecord.quality);
+              tuneVideoSenderForQuality(
+                peerRecord.pc,
+                peerRecord.quality,
+                peerRecord.clientProfile,
+              );
             }
+            peerRecord.fallbackPrevSig = null;
             peerRecord.stream?.getVideoTracks().forEach((t) => t.stop());
             peerRecord.stream = nextStream;
             peerRecord.activeSourceId = targetSourceId;
@@ -1246,6 +1324,32 @@ export function useRemoteAccess(options: {
         return;
       }
 
+      if (cmd.t === 'clip-get') {
+        try {
+          const res = await api.remoteReadClipboard(sid);
+          if (res?.ok) {
+            sendHostMeta(peerRecord, {
+              type: 'clip-sync',
+              text: typeof res.text === 'string' ? res.text : '',
+              manual: true,
+            });
+          }
+        } catch {}
+        return;
+      }
+
+      if (
+        cmd.t === 'md' ||
+        cmd.t === 'mu' ||
+        cmd.t === 'wh' ||
+        cmd.t === 'kd' ||
+        cmd.t === 'txt' ||
+        cmd.t === 'combo'
+      ) {
+        peerRecord.fallbackLastInputAt = Date.now();
+        peerRecord.fallbackPrevSig = null;
+      }
+
       void api
         .remoteInjectInput(
           sid,
@@ -1259,6 +1363,7 @@ export function useRemoteAccess(options: {
       ws: WebSocket,
       sid: string,
       controllerLabel: string,
+      clientProfile: RemoteClientProfile = 'desktop',
     ) => {
       const api = window.naveasy;
       if (!api || cancelled || ws.readyState !== WebSocket.OPEN) return;
@@ -1280,6 +1385,7 @@ export function useRemoteAccess(options: {
         const peerRecord: ActiveHostPeer = {
           sessionId: sid,
           controllerLabel,
+          clientProfile,
           ws,
           pc,
           dc: null,
@@ -1301,6 +1407,10 @@ export function useRemoteAccess(options: {
           fallbackVideoEl: null,
           fallbackCanvas: null,
           fallbackCtx: null,
+          fallbackDiffCanvas: null,
+          fallbackDiffCtx: null,
+          fallbackPrevSig: null,
+          fallbackLastInputAt: 0,
           fallbackSeq: 0,
           fallbackAckSeq: 0,
           fallbackLastSentAt: 0,
@@ -1312,7 +1422,11 @@ export function useRemoteAccess(options: {
         hostPeersRef.current.set(sid, peerRecord);
 
         stream.getTracks().forEach((track) => pc.addTrack(track, stream));
-        tuneVideoSenderForQuality(pc, peerRecord.quality);
+        tuneVideoSenderForQuality(
+          pc,
+          peerRecord.quality,
+          peerRecord.clientProfile,
+        );
 
         const dc = pc.createDataChannel('control', { ordered: true });
         peerRecord.dc = dc;
@@ -1391,7 +1505,11 @@ export function useRemoteAccess(options: {
             iceState === 'connected' ||
             iceState === 'completed'
           ) {
-            tuneVideoSenderForQuality(pc, peerRecord.quality);
+            tuneVideoSenderForQuality(
+              pc,
+              peerRecord.quality,
+              peerRecord.clientProfile,
+            );
             if (peerRecord.disconnectTimer !== null) {
               window.clearTimeout(peerRecord.disconnectTimer);
               peerRecord.disconnectTimer = null;
@@ -1462,9 +1580,44 @@ export function useRemoteAccess(options: {
 
         pc.onconnectionstatechange = handleWebRtcHealthChange;
         pc.oniceconnectionstatechange = handleWebRtcHealthChange;
+        pc.onicegatheringstatechange = () => {
+          if (
+            !hostPeersRef.current.has(sid) ||
+            peerRecord.wsFallbackActive ||
+            pc.iceGatheringState !== 'complete'
+          ) {
+            return;
+          }
+          if (
+            pc.connectionState !== 'connected' &&
+            pc.iceConnectionState !== 'connected' &&
+            pc.iceConnectionState !== 'completed'
+          ) {
+            if (peerRecord.iceFallbackTimer !== null) {
+              window.clearTimeout(peerRecord.iceFallbackTimer);
+            }
+            peerRecord.iceFallbackTimer = window.setTimeout(() => {
+              peerRecord.iceFallbackTimer = null;
+              if (!hostPeersRef.current.has(sid)) return;
+              if (
+                pc.connectionState !== 'connected' &&
+                pc.iceConnectionState !== 'connected' &&
+                pc.iceConnectionState !== 'completed'
+              ) {
+                activateHostWsFallback(peerRecord);
+              }
+            }, HOST_ICE_GATHER_FALLBACK_MS);
+          }
+        };
 
         const offer = await pc.createOffer();
-        offer.sdp = boostVideoSdpForHd(offer.sdp);
+        offer.sdp = tuneVideoSdpForProfile(
+          offer.sdp,
+          resolveRemoteStreamProfile(
+            peerRecord.quality,
+            peerRecord.clientProfile,
+          ),
+        );
         await pc.setLocalDescription(offer);
         ws.send(
           JSON.stringify({
@@ -1574,7 +1727,9 @@ export function useRemoteAccess(options: {
             typeof msg.controllerLabel === 'string' && msg.controllerLabel.trim()
               ? msg.controllerLabel.trim().slice(0, 48)
               : 'Cliente Remoto';
+          const clientProfile = normalizeRemoteClientProfile(msg.clientProfile);
           pendingAuthLabelsRef.current.set(sid, label);
+          pendingAuthProfilesRef.current.set(sid, clientProfile);
           try {
             const challenge = await api.remoteCreateChallenge(sid, label);
             ws.send(
@@ -1585,6 +1740,7 @@ export function useRemoteAccess(options: {
             );
           } catch (err) {
             pendingAuthLabelsRef.current.delete(sid);
+            pendingAuthProfilesRef.current.delete(sid);
             ws.send(
               JSON.stringify({
                 type: 'auth-result',
@@ -1607,6 +1763,10 @@ export function useRemoteAccess(options: {
             typeof msg.controllerLabel === 'string' && msg.controllerLabel.trim()
               ? msg.controllerLabel.trim().slice(0, 48)
               : pendingAuthLabelsRef.current.get(sid) || 'Cliente Remoto';
+          const clientProfile =
+            msg.clientProfile !== undefined
+              ? normalizeRemoteClientProfile(msg.clientProfile)
+              : (pendingAuthProfilesRef.current.get(sid) ?? 'desktop');
 
           const verified = await api.remoteVerifyChallenge(
             sid,
@@ -1623,7 +1783,7 @@ export function useRemoteAccess(options: {
           );
           if (!verified.ok) return;
 
-          await startAuthenticatedHostPeer(ws, sid, label);
+          await startAuthenticatedHostPeer(ws, sid, label, clientProfile);
           return;
         }
 
@@ -2760,7 +2920,10 @@ export function useRemoteAccess(options: {
               }
 
               const answer = await pc.createAnswer();
-              answer.sdp = boostVideoSdpForHd(answer.sdp);
+              answer.sdp = tuneVideoSdpForProfile(
+                answer.sdp,
+                resolveRemoteStreamProfile('auto', 'desktop'),
+              );
               await pc.setLocalDescription(answer);
               if (
                 viewerWsRef.current !== ws ||

@@ -13,9 +13,14 @@ import {
 } from '../src/main/remoteManager';
 import {
   buildControllerRelayCandidates,
+  computeFrameSignatureDiff,
   parseRemoteWebLink,
   relayHttpToWsBase,
+  resolveRemoteStreamProfile,
+  tuneVideoSdpForProfile,
 } from '../src/shared/remoteConfig';
+import { LocalLanRelayServer } from '../src/main/localRelay';
+import { generateQrMatrix, qrMatrixToSvgPath } from '../src/renderer/utils/qrCode';
 import {
   codeToVirtualKey,
   planDesktopPointerCommands,
@@ -759,5 +764,182 @@ describe('NavEasy Remote — Auth, Input Mapping & Signaling Relay', () => {
     expect(sysInfo.cpuCores).toBeGreaterThanOrEqual(1);
     expect(sysInfo.totalMemBytes).toBeGreaterThan(0);
     expect(sysInfo.displaysCount).toBe(2);
+  });
+
+  it('tunes SDP safely ONLY on real video codecs (never RTX/RED) with mobile vs desktop profiles and frame diff', () => {
+    const mobileAuto = resolveRemoteStreamProfile('auto', 'mobile');
+    const desktopAuto = resolveRemoteStreamProfile('auto', 'desktop');
+    const mobileSpeed = resolveRemoteStreamProfile('speed', 'mobile');
+    expect(mobileAuto.startBitrateKbps).toBeLessThan(desktopAuto.startBitrateKbps);
+    expect(mobileAuto.maxBitrateKbps).toBeLessThan(desktopAuto.maxBitrateKbps);
+    expect(mobileSpeed.scaleResolutionDownBy).toBeGreaterThan(1);
+    expect(mobileAuto.relayMaxWidth).toBeLessThan(desktopAuto.relayMaxWidth);
+
+    const sampleSdp = [
+      'v=0',
+      'o=- 1 2 IN IP4 127.0.0.1',
+      's=-',
+      'm=audio 9 UDP/TLS/RTP/SAVPF 111',
+      'c=IN IP4 0.0.0.0',
+      'a=rtpmap:111 opus/48000/2',
+      'a=fmtp:111 minptime=10;useinbandfec=1',
+      'm=video 9 UDP/TLS/RTP/SAVPF 96 97 98 99 100',
+      'c=IN IP4 0.0.0.0',
+      'a=rtpmap:96 VP8/90000',
+      'a=rtpmap:97 rtx/90000',
+      'a=fmtp:97 apt=96',
+      'a=rtpmap:98 VP9/90000',
+      'a=fmtp:98 profile-id=0',
+      'a=rtpmap:99 rtx/90000',
+      'a=fmtp:99 apt=98',
+      'a=rtpmap:100 H264/90000',
+      'a=fmtp:100 level-asymmetry-allowed=1;packetization-mode=1',
+    ].join('\r\n');
+
+    const tuned = tuneVideoSdpForProfile(sampleSdp, mobileAuto)!;
+    // Audio fmtp & RTX apt lines must NEVER be touched
+    expect(tuned).toContain('a=fmtp:111 minptime=10;useinbandfec=1\r\n');
+    expect(tuned).toContain('a=fmtp:97 apt=96\r\n');
+    expect(tuned).toContain('a=fmtp:99 apt=98\r\n');
+    expect(tuned).not.toMatch(/a=fmtp:97[^\r\n]*x-google-/);
+    expect(tuned).not.toMatch(/a=fmtp:99[^\r\n]*x-google-/);
+    // Real video codecs (including VP8 without initial fmtp!) receive mobile-friendly bitrates
+    expect(tuned).toContain(`b=AS:${mobileAuto.maxBitrateKbps}\r\n`);
+    expect(tuned).toContain(
+      `a=fmtp:96 x-google-min-bitrate=${mobileAuto.minBitrateKbps};x-google-start-bitrate=${mobileAuto.startBitrateKbps};x-google-max-bitrate=${mobileAuto.maxBitrateKbps}`,
+    );
+    expect(tuned).toContain(
+      `a=fmtp:98 profile-id=0;x-google-min-bitrate=${mobileAuto.minBitrateKbps}`,
+    );
+    expect(tuned).toContain(
+      `a=fmtp:100 level-asymmetry-allowed=1;packetization-mode=1;x-google-min-bitrate=${mobileAuto.minBitrateKbps}`,
+    );
+
+    // Frame signature diff helper for static-screen Relay deduplication
+    const frameA = new Uint8Array([10, 20, 30, 40]);
+    const frameSame = new Uint8Array([10, 20, 30, 40]);
+    const frameDiff = new Uint8Array([10, 80, 30, 120]);
+    expect(computeFrameSignatureDiff(null, frameA)).toBe(255);
+    expect(computeFrameSignatureDiff(frameA, frameSame)).toBe(0);
+    expect(computeFrameSignatureDiff(frameA, frameDiff)).toBeGreaterThan(20);
+  });
+
+  it('serves mobile-ready web client + PWA manifest + ping/clientProfile on both cloud Relay and Local LAN Relay', async () => {
+    const openWs = (url: string) =>
+      new Promise<WebSocket>((resolve, reject) => {
+        const ws = new WebSocket(url);
+        ws.addEventListener('open', () => resolve(ws));
+        ws.addEventListener('error', (e) => reject(e));
+      });
+    const nextJson = (ws: WebSocket) =>
+      new Promise<Record<string, unknown>>((resolve) => {
+        ws.addEventListener(
+          'message',
+          (ev) => resolve(JSON.parse(String(ev.data))),
+          { once: true },
+        );
+      });
+
+    // 1. Cloud Relay checks (manifest, ping/pong, mobile clientProfile forwarding, valid inline JS)
+    const relay = createRelayServer();
+    const { port } = await relay.start(0, '127.0.0.1');
+    try {
+      const manifestRes = await fetch(`http://127.0.0.1:${port}/manifest.webmanifest`);
+      expect(manifestRes.ok).toBe(true);
+      const manifest = (await manifestRes.json()) as { display: string; short_name: string };
+      expect(manifest.display).toBe('standalone');
+      expect(manifest.short_name).toBe('NavEasy');
+
+      const html = await (await fetch(`http://127.0.0.1:${port}/`)).text();
+      expect(html).toContain('viewport-fit=cover');
+      expect(html).toContain('id="mobile-dock"');
+      expect(html).toContain('id="mobile-keybar"');
+      expect(html).toContain('id="virtual-cursor"');
+      const scriptMatch = /<script>([\s\S]*?)<\/script>/i.exec(html);
+      expect(scriptMatch).toBeTruthy();
+      expect(() => new Function(scriptMatch![1])).not.toThrow();
+
+      const hostWs = await openWs(`ws://127.0.0.1:${port}/ws`);
+      const regP = nextJson(hostWs);
+      hostWs.send(JSON.stringify({ type: 'host-register', deviceId: '777888999', hostName: 'Mobile-Host' }));
+      expect((await regP).type).toBe('host-registered');
+
+      // WS ping -> pong RTT support
+      const pongP = nextJson(hostWs);
+      hostWs.send(JSON.stringify({ type: 'ping', ts: 123456 }));
+      expect(await pongP).toEqual({ type: 'pong', ts: 123456 });
+
+      // Mobile clientProfile forwarded to host on auth-request
+      const ctrlWs = await openWs(`ws://127.0.0.1:${port}/ws`);
+      const authReqP = nextJson(hostWs);
+      ctrlWs.send(
+        JSON.stringify({
+          type: 'controller-connect',
+          deviceId: '777888999',
+          controllerLabel: 'Celular Web',
+          clientProfile: 'mobile',
+        }),
+      );
+      const authReq = await authReqP;
+      expect(authReq.type).toBe('auth-request');
+      expect(authReq.clientProfile).toBe('mobile');
+
+      ctrlWs.close();
+      hostWs.close();
+    } finally {
+      await relay.stop();
+    }
+
+    // 2. Local LAN Relay serves full mobile HTML + manifest + ping/pong
+    const lan = new LocalLanRelayServer();
+    try {
+      const lanUrl = await lan.start(0);
+      const lanPort = new URL(lanUrl).port;
+      const lanHtmlRes = await fetch(`http://127.0.0.1:${lanPort}/`);
+      expect(lanHtmlRes.ok).toBe(true);
+      expect(lanHtmlRes.headers.get('content-type')).toContain('text/html');
+      const lanHtml = await lanHtmlRes.text();
+      expect(lanHtml).toContain('NavEasy Remote');
+      expect(lanHtml).toContain('id="mobile-dock"');
+
+      const lanManifestRes = await fetch(`http://127.0.0.1:${lanPort}/manifest.webmanifest`);
+      expect(lanManifestRes.ok).toBe(true);
+
+      const lanWs = await openWs(`ws://127.0.0.1:${lanPort}/ws`);
+      const lanPongP = nextJson(lanWs);
+      lanWs.send(JSON.stringify({ type: 'ping', ts: 98765 }));
+      expect(await lanPongP).toEqual({ type: 'pong', ts: 98765 });
+      lanWs.close();
+    } finally {
+      await lan.stop();
+    }
+  });
+
+  it('generates standards-compliant offline QR code matrices for mobile quick links', () => {
+    const url = 'https://relay-production-03c9d334.up.railway.app/?id=897408236';
+    const qr = generateQrMatrix(url);
+    expect(qr).not.toBeNull();
+    expect(qr!.version).toBeGreaterThanOrEqual(4);
+    expect(qr!.size).toBe(17 + 4 * qr!.version);
+
+    // Top-left 7x7 finder outer ring and 3x3 center
+    expect(qr!.modules[0][0]).toBe(true);
+    expect(qr!.modules[0][6]).toBe(true);
+    expect(qr!.modules[6][0]).toBe(true);
+    expect(qr!.modules[1][1]).toBe(false);
+    expect(qr!.modules[3][3]).toBe(true);
+    // Top-right & bottom-left finder centers
+    expect(qr!.modules[3][qr!.size - 4]).toBe(true);
+    expect(qr!.modules[qr!.size - 4][3]).toBe(true);
+    // Fixed ISO dark module at (size - 8, 8)
+    expect(qr!.modules[qr!.size - 8][8]).toBe(true);
+    // Timing pattern alternating on row 6
+    expect(qr!.modules[6][8]).toBe(true);
+    expect(qr!.modules[6][9]).toBe(false);
+
+    const svg = qrMatrixToSvgPath(qr!, 4);
+    expect(svg.viewBoxSize).toBe(qr!.size + 8);
+    expect(svg.pathD.startsWith('M')).toBe(true);
+    expect(svg.pathD.length).toBeGreaterThan(500);
   });
 });
