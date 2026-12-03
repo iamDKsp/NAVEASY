@@ -1,0 +1,75 @@
+{
+  "version": 2,
+  "style": "The Escapists 2: Pocket Breakout (3D beveled sticker)",
+  "canvas": {
+    "width": 512,
+    "height": 512,
+    "baselineY": 488,
+    "anchor": {
+      "x": 0.5,
+      "y": 0.953
+    }
+  },
+  "animations": {
+    "idle": {
+      "fps": 1,
+      "procedural": "breathing_squash_stretch"
+    },
+    "walk": {
+      "fps": 6,
+      "procedural": "hop_arc_lean_and_dust"
+    },
+    "working": {
+      "fps": 5,
+      "procedural": "typing_micro_bob_and_cyan_glow"
+    },
+    "thinking": {
+      "fps": 1,
+      "procedural": "contemplative_sway_and_dots"
+    }
+  },
+  "characters": {
+    "tarcisio": {
+      "displayName": "Tarcísio",
+      "states": {
+        "idle": [
+          "tarcisio_parado.png"
+        ],
+        "walk": [
+          "tarcisio_andando.png",
+          "tarcisio_parado.png",
+          "tarcisio_andando_2.png",
+          "tarcisio_parado.png"
+        ],
+        "working": [
+          "tarcisio_trabalhando.png",
+          "tarcisio_trabalhando_2.png"
+        ],
+        "thinking": [
+          "tarcisio_pensando.png"
+        ]
+      }
+    },
+    "lucas": {
+      "displayName": "Lucas",
+      "states": {
+        "idle": [
+          "lucas_parado.png"
+        ],
+        "walk": [
+          "lucas_andando.png",
+          "lucas_parado.png",
+          "lucas_andando_2.png",
+          "lucas_parado.png"
+        ],
+        "working": [
+          "lucas_trabalhando.png",
+          "lucas_trabalhando_2.png"
+        ],
+        "thinking": [
+          "lucas_pensando.png"
+        ]
+      }
+    }
+  }
+}

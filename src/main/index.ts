@@ -124,6 +124,7 @@ import {
   parseAppIdArg,
   WebAppManager,
 } from './webAppManager';
+import { TowerServiceManager } from './tower/towerServiceManager';
 
 let mainWindow: BrowserWindow | null = null;
 let mainWindowBooting = false;
@@ -157,6 +158,9 @@ let localLanRelay: LocalLanRelayServer | null = null;
 let hostClipboardPollTimer: ReturnType<typeof setInterval> | null = null;
 let lastHostClipboardText = '';
 let appUpdateManager: AppUpdateManager | null = null;
+let towerServiceManager: TowerServiceManager | null = null;
+let towerDisposePromise: Promise<void> | null = null;
+let quittingForUpdateInstall = false;
 let cachedRemoteDisplays: RemoteDisplayInfo[] = [];
 const openWebAppWindows = new Map<string, BrowserWindow>();
 let cleanupListeners: Array<() => void> = [];
@@ -645,11 +649,41 @@ function ensureAppUpdateManager(): AppUpdateManager {
       isPackaged: app.isPackaged,
       adapter,
       onBeforeQuitForInstall: () => {
+        quittingForUpdateInstall = true;
         closeSplashWindow();
+        void disposeTowerServiceManager();
       },
     });
   }
   return appUpdateManager;
+}
+
+function resolveTowerResourcesDir(): string {
+  return app.isPackaged
+    ? path.join(process.resourcesPath, 'tower')
+    : path.join(app.getAppPath(), 'resources', 'tower');
+}
+
+function ensureTowerServiceManager(): TowerServiceManager {
+  if (!towerServiceManager) {
+    towerServiceManager = new TowerServiceManager({
+      dataDir: path.join(app.getPath('userData'), 'tower'),
+      resourcesDir: resolveTowerResourcesDir(),
+    });
+  }
+  return towerServiceManager;
+}
+
+function disposeTowerServiceManager(): Promise<void> {
+  if (towerServiceManager) {
+    const activeTower = towerServiceManager;
+    towerServiceManager = null;
+    towerDisposePromise = activeTower.dispose().finally(() => {
+      towerDisposePromise = null;
+    });
+    return towerDisposePromise;
+  }
+  return towerDisposePromise ?? Promise.resolve();
 }
 
 function ensureWin32Input(): Win32InputController {
@@ -3281,6 +3315,19 @@ function registerIpcHandlers(): void {
     return ensureAppUpdateManager().installAndRestart();
   });
 
+  // TelTech Tower (Embedded Hub + Local Bridge + Antigravity Hooks)
+  handle(IPC_CHANNELS.TOWER_GET_RUNTIME_CONFIG, () => {
+    return ensureTowerServiceManager().getRuntimeConfig();
+  });
+
+  handle(IPC_CHANNELS.TOWER_INSTALL_HOOKS, async () => {
+    return ensureTowerServiceManager().installHooks();
+  });
+
+  handle(IPC_CHANNELS.TOWER_UNINSTALL_HOOKS, async () => {
+    return ensureTowerServiceManager().uninstallHooks();
+  });
+
   cleanupListeners.push(() => {
     for (const ch of registeredChannels) {
       ipcMain.removeHandler(ch);
@@ -3336,6 +3383,7 @@ function disposeManagers(): void {
   }
   remoteManager?.endAllSessions();
   appUpdateManager?.stopScheduledChecks();
+  void disposeTowerServiceManager();
 
   initialViewportReady = null;
   mockEngine = null;
@@ -3481,6 +3529,7 @@ async function createMainWindow(options?: {
   const activeWebAppManager = ensureWebAppManager();
   const activeRemoteManager = ensureRemoteManager();
   const activeUpdateManager = ensureAppUpdateManager();
+  const activeTowerManager = ensureTowerServiceManager();
 
   viewportManager = new ViewportManager({
     hostWindow: mainWindow,
@@ -3548,6 +3597,9 @@ async function createMainWindow(options?: {
     activeUpdateManager.onChange((state) => {
       sendToRenderer(IPC_CHANNELS.EVENT_UPDATE_STATE, state);
     }),
+    activeTowerManager.onChange((config) => {
+      sendToRenderer(IPC_CHANNELS.EVENT_TOWER_STATUS, config);
+    }),
   );
 
   if (typeof cdpNetwork.onConsoleEntry === 'function') {
@@ -3578,6 +3630,9 @@ async function createMainWindow(options?: {
   });
 
   registerIpcHandlers();
+
+  // Boot embedded TelTech Tower Hub + Local Bridge asynchronously (non-blocking for window/splash)
+  void activeTowerManager.start();
 
   // Initialize default Tab 1 (Fluid Desktop viewport) concurrently so mainWindow.loadURL/loadFile
   // is NEVER blocked by viewport or CDP initialization.
@@ -3690,6 +3745,20 @@ if (!hasSingleInstanceLock) {
       }
     });
 }
+
+let towerBeforeQuitHandled = false;
+app.on('before-quit', (event) => {
+  if (quittingForUpdateInstall || towerBeforeQuitHandled) return;
+  if (!towerServiceManager && !towerDisposePromise) return;
+  towerBeforeQuitHandled = true;
+  event.preventDefault();
+  void Promise.race([
+    disposeTowerServiceManager(),
+    new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+  ]).finally(() => {
+    app.quit();
+  });
+});
 
 app.on('window-all-closed', () => {
   closeSplashWindow();

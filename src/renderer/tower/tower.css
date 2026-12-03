@@ -1,0 +1,245 @@
+/* Scoped TelTech Tower HUD & Brand Styles (isolated inside .teltech-tower-root) */
+
+.teltech-tower-root {
+  /* === TELTECH PERSONNALITÉ OFFICIAL BRAND TOKENS === */
+  --teltech-black: #000000;
+  --teltech-obsidian: #050505;
+  --teltech-surface: #0a0a0a;
+  --teltech-graphite: #121212;
+  --teltech-card: #1a1a1a;
+  --teltech-white: #ffffff;
+  --teltech-silver: #e5e5e5;
+  --teltech-muted: #888888;
+  --teltech-subtle: #666666;
+
+  /* === PRATIC SUB-BRAND TOKENS === */
+  --pratic-obsidian: #0b0f14;
+  --pratic-deep: #0f1a1f;
+  --pratic-emerald: #10b981;
+  --pratic-mint: #34d399;
+  --pratic-light-mint: #a7f3d0;
+
+  /* === TYPOGRAPHY === */
+  --font-brand: "Montserrat", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-body: "Inter", system-ui, -apple-system, sans-serif;
+  --font-code: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-pratic: "Sora", "Inter", system-ui, sans-serif;
+
+  /* === ADAPTIVE HUD SEMANTIC TOKENS (Obsidian Dark Default) === */
+  --hud-panel-bg: rgba(8, 8, 10, 0.84);
+  --hud-card-bg: rgba(18, 18, 20, 0.78);
+  --hud-subcard-bg: rgba(255, 255, 255, 0.025);
+  --hud-tray-bg: rgba(5, 5, 7, 0.85);
+  --hud-border: rgba(255, 255, 255, 0.09);
+  --hud-border-subtle: rgba(255, 255, 255, 0.06);
+  --hud-border-strong: rgba(255, 255, 255, 0.24);
+  --hud-specular: rgba(255, 255, 255, 0.26);
+  --hud-shadow: 0 20px 54px rgba(0, 0, 0, 0.74);
+
+  --hud-text: #ffffff;
+  --hud-text-secondary: #e5e5e5;
+  --hud-text-muted: #888888;
+  --hud-text-subtle: #666666;
+
+  --hud-btn-bg: rgba(255, 255, 255, 0.035);
+  --hud-btn-border: rgba(255, 255, 255, 0.11);
+  --hud-btn-text: #e5e5e5;
+  --hud-btn-hover-bg: rgba(255, 255, 255, 0.09);
+  --hud-btn-hover-border: rgba(255, 255, 255, 0.32);
+  --hud-btn-active-bg: #ffffff;
+  --hud-btn-active-text: #050505;
+  --hud-btn-active-shadow: 0 0 22px rgba(255, 255, 255, 0.22);
+
+  --hud-logo-box-bg: #000000;
+  --hud-logo-box-border: rgba(255, 255, 255, 0.18);
+  --hud-logo-filter: none;
+  --hud-badge-idle-bg: rgba(255, 255, 255, 0.05);
+  --hud-badge-idle-text: #d4d4d8;
+  --hud-floor-code-bg: #161618;
+  --hud-scroll-thumb: #262626;
+  --hud-scroll-thumb-hover: #ffffff;
+
+  background: var(--teltech-obsidian);
+  color: var(--teltech-white);
+  font-family: var(--font-body);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* === OFFICIAL TELTECH LIGHT THEME === */
+.teltech-tower-root[data-hud-theme="light"] {
+  --hud-panel-bg: rgba(250, 250, 250, 0.88);
+  --hud-card-bg: rgba(255, 255, 255, 0.92);
+  --hud-subcard-bg: rgba(10, 10, 10, 0.03);
+  --hud-tray-bg: rgba(241, 243, 245, 0.92);
+  --hud-border: rgba(10, 10, 10, 0.11);
+  --hud-border-subtle: rgba(10, 10, 10, 0.07);
+  --hud-border-strong: rgba(10, 10, 10, 0.26);
+  --hud-specular: rgba(255, 255, 255, 0.9);
+  --hud-shadow: 0 18px 44px rgba(15, 23, 42, 0.12);
+
+  --hud-text: #0a0a0a;
+  --hud-text-secondary: #262626;
+  --hud-text-muted: #52525b;
+  --hud-text-subtle: #71717a;
+
+  --hud-btn-bg: rgba(10, 10, 10, 0.035);
+  --hud-btn-border: rgba(10, 10, 10, 0.12);
+  --hud-btn-text: #18181b;
+  --hud-btn-hover-bg: rgba(10, 10, 10, 0.08);
+  --hud-btn-hover-border: rgba(10, 10, 10, 0.3);
+  --hud-btn-active-bg: #0a0a0a;
+  --hud-btn-active-text: #ffffff;
+  --hud-btn-active-shadow: 0 6px 18px rgba(0, 0, 0, 0.18);
+
+  --hud-logo-box-bg: #ffffff;
+  --hud-logo-box-border: rgba(10, 10, 10, 0.16);
+  --hud-logo-filter: brightness(0);
+  --hud-badge-idle-bg: rgba(10, 10, 10, 0.06);
+  --hud-badge-idle-text: #27272a;
+  --hud-floor-code-bg: #f1f3f5;
+  --hud-scroll-thumb: #d4d4d8;
+  --hud-scroll-thumb-hover: #0a0a0a;
+}
+
+.teltech-tower-root .font-brand {
+  font-family: var(--font-brand);
+}
+
+.teltech-tower-root .font-pratic {
+  font-family: var(--font-pratic);
+}
+
+.teltech-tower-root .font-mono-code {
+  font-family: var(--font-code);
+}
+
+.teltech-tower-root .teltech-glow-text {
+  text-shadow: 0 0 12px rgba(255, 255, 255, 0.34);
+}
+
+.teltech-tower-root[data-hud-theme="light"] .teltech-glow-text {
+  text-shadow: none;
+}
+
+/* Teltech Obsidian Smoked Glassmorphism */
+.teltech-tower-root .glass-panel {
+  background-color: var(--hud-panel-bg);
+  background-image: linear-gradient(90deg, transparent 8%, var(--hud-specular) 50%, transparent 92%);
+  background-size: 100% 1px;
+  background-repeat: no-repeat;
+  background-position: top center;
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid var(--hud-border);
+  box-shadow: var(--hud-shadow), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  color: var(--hud-text);
+  contain: layout style;
+  transition: background-color 0.35s ease, border-color 0.35s ease, color 0.35s ease, box-shadow 0.35s ease;
+}
+
+.teltech-tower-root .teltech-card {
+  background-color: var(--hud-card-bg);
+  background-image: linear-gradient(90deg, transparent 10%, var(--hud-specular) 50%, transparent 90%);
+  background-size: 100% 1px;
+  background-repeat: no-repeat;
+  background-position: top center;
+  border: 1px solid var(--hud-border);
+  transition: background-color 0.25s ease, border-color 0.25s ease;
+}
+
+.teltech-tower-root .glass-btn {
+  background: var(--hud-btn-bg);
+  border: 1px solid var(--hud-btn-border);
+  color: var(--hud-btn-text);
+  transition: background-color 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+    color 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+  cursor: pointer;
+}
+
+.teltech-tower-root .glass-btn:hover {
+  background: var(--hud-btn-hover-bg);
+  border-color: var(--hud-btn-hover-border);
+  color: var(--hud-text);
+  transform: translateY(-1px);
+}
+
+/* Official Teltech Personnalité high-contrast monochrome active state */
+.teltech-tower-root .glass-btn.active {
+  background: var(--hud-btn-active-bg);
+  border-color: var(--hud-btn-active-bg);
+  color: var(--hud-btn-active-text);
+  box-shadow: var(--hud-btn-active-shadow);
+}
+
+.teltech-tower-root .glass-btn.active:hover {
+  background: var(--hud-btn-active-bg);
+  color: var(--hud-btn-active-text);
+  opacity: 0.94;
+}
+
+/* Official high-contrast monochrome primary CTA */
+.teltech-tower-root .teltech-cta-primary {
+  background: linear-gradient(135deg, #ffffff 0%, #e5e5e5 100%);
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  color: #050505;
+  box-shadow: 0 0 24px rgba(255, 255, 255, 0.16);
+  transition: background-color 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+    color 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+  cursor: pointer;
+}
+
+.teltech-tower-root .teltech-cta-primary:hover {
+  background: #ffffff;
+  box-shadow: 0 0 32px rgba(255, 255, 255, 0.32);
+  transform: translateY(-1px);
+}
+
+.teltech-tower-root[data-hud-theme="light"] .teltech-cta-primary {
+  background: linear-gradient(135deg, #0a0a0a 0%, #1c1c1e 100%);
+  border-color: #0a0a0a;
+  color: #ffffff;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.16);
+}
+
+.teltech-tower-root[data-hud-theme="light"] .teltech-cta-primary:hover {
+  background: #000000;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.24);
+}
+
+.teltech-tower-root .floor-row-btn {
+  transition: background-color 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+    color 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+  cursor: pointer;
+}
+
+.teltech-tower-root .floor-row-btn:hover {
+  background: var(--hud-btn-hover-bg) !important;
+  border-color: var(--hud-border-strong) !important;
+}
+
+.teltech-tower-root ::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+.teltech-tower-root ::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.teltech-tower-root ::-webkit-scrollbar-thumb {
+  background: var(--hud-scroll-thumb);
+  border-radius: 999px;
+}
+
+.teltech-tower-root ::-webkit-scrollbar-thumb:hover {
+  background: var(--hud-scroll-thumb-hover);
+}

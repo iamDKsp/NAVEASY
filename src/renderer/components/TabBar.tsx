@@ -3,6 +3,7 @@ import {
   AlertCircle,
   AppWindow,
   CheckCircle2,
+  ChevronDown,
   Copy,
   CopyPlus,
   Download,
@@ -15,6 +16,7 @@ import {
   Radio,
   RefreshCw,
   RotateCw,
+  SlidersHorizontal,
   Square,
   Sun,
   Volume2,
@@ -42,6 +44,8 @@ export interface TabBarProps {
   remoteActiveSessions: number;
   appVersion: string;
   updateState: AppUpdateState;
+  isTowerInteractive: boolean;
+  onTowerLogoClick: () => void;
   onSelectTab: (tabId: string) => void;
   onCreateTab: () => void;
   onCloseTab: (tabId: string) => void;
@@ -87,6 +91,8 @@ export const TabBar: React.FC<TabBarProps> = ({
   remoteActiveSessions,
   appVersion,
   updateState,
+  isTowerInteractive,
+  onTowerLogoClick,
   onSelectTab,
   onCreateTab,
   onCloseTab,
@@ -216,10 +222,186 @@ export const TabBar: React.FC<TabBarProps> = ({
   return (
     <nav
       aria-label="Barra integrada de abas e janela"
-      className="app-drag-region flex h-10 shrink-0 items-center border-b border-line bg-canvas pl-2.5 pr-0 select-none"
+      className="app-drag-region grid h-10 shrink-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center border-b border-line bg-canvas pl-2.5 pr-0 select-none"
     >
-      {/* Left NavEasy brand mark menu */}
-      <div className="app-no-drag relative mr-2 shrink-0">
+      {/* Column 1 (Left): Opera-style Teltech Tower Logo + Tabs Strip + Left Drag Filler */}
+      <div className="flex h-full min-w-0 items-center">
+        {/* Top-left Opera-style Tower Logo button */}
+        <button
+          type="button"
+          onClick={onTowerLogoClick}
+          aria-pressed={isTowerInteractive}
+          aria-label={
+            isTowerInteractive
+              ? 'Voltar para Pesquisa / Home (Teltech Tower)'
+              : 'Abrir Teltech Company (Tower)'
+          }
+          data-tower-logo-trigger="true"
+          title={
+            isTowerInteractive
+              ? 'Voltar para Pesquisa / Home (Teltech Tower)'
+              : 'Abrir Teltech Company (Tower)'
+          }
+          className={`app-no-drag relative mr-2 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition active:scale-95 ${
+            isTowerInteractive
+              ? 'bg-elevated ring-1 ring-ink/35'
+              : 'hover:opacity-90'
+          }`}
+        >
+          <BrandMark size="md" />
+        </button>
+
+        {/* Tabs Strip */}
+        <div
+          ref={tabsScrollRef}
+          className="tab-strip-scroll flex min-w-0 items-center gap-1 overflow-x-auto py-1"
+        >
+          {tabs.map((tab, index) => {
+            const isActive = tab.id === activeTabId;
+            const isClosing = closingTabIds.has(tab.id);
+            const profile = profileMap.get(tab.profileId);
+            const displayTitle = deriveTabDisplayTitle(tab);
+            const showFavicon =
+              !tab.isLoading &&
+              isSafeHttpFavicon(tab.favicon) &&
+              !brokenFavicons.has(tab.favicon);
+
+            return (
+              <div
+                key={tab.id}
+                data-tab-id={tab.id}
+                role="tab"
+                aria-selected={isActive}
+                tabIndex={0}
+                title={`${displayTitle}${tab.url ? `\n${tab.url}` : ''}${
+                  profile ? `\nPerfil: ${profile.name} (${profile.partition})` : ''
+                }${index < 9 ? `\nAtalho: Ctrl+${index + 1}` : ''}`}
+                onClick={() => {
+                  if (!isActive && !isClosing) onSelectTab(tab.id);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    if (!isActive && !isClosing) onSelectTab(tab.id);
+                  }
+                }}
+                onMouseDown={(e) => {
+                  if (e.button === 1) {
+                    e.preventDefault();
+                  }
+                }}
+                onAuxClick={(e) => {
+                  if (e.button === 1) {
+                    e.preventDefault();
+                    requestAnimatedClose(tab.id);
+                  }
+                }}
+                className={`app-no-drag group relative flex h-[30px] max-w-[220px] min-w-[112px] shrink-0 cursor-pointer items-center gap-1.5 overflow-hidden rounded-lg border px-2.5 text-xs transition-colors duration-150 ${
+                  isClosing ? 'tab-pill-closing' : 'tab-pill-enter'
+                } ${
+                  isActive
+                    ? 'border-line-strong bg-surface text-ink teltech-tab-active'
+                    : 'border-transparent bg-transparent text-ink-muted hover:bg-elevated/75 hover:text-ink'
+                }`}
+              >
+                {/* Favicon / Loading / Globe */}
+                <div className="flex h-3.5 w-3.5 shrink-0 items-center justify-center">
+                  {tab.isLoading ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
+                  ) : showFavicon && tab.favicon ? (
+                    <img
+                      src={tab.favicon}
+                      alt=""
+                      referrerPolicy="no-referrer"
+                      onError={() => markFaviconBroken(tab.favicon!)}
+                      className="h-3.5 w-3.5 rounded-sm object-contain"
+                    />
+                  ) : (
+                    <Globe className="h-3.5 w-3.5 text-ink-muted" />
+                  )}
+                </div>
+
+                {/* Isolated profile indicator dot */}
+                {profile && (profile.kind === 'temp' || !profile.isDefault) && (
+                  <span
+                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                      profile.kind === 'temp' ? 'bg-warn-solid' : 'bg-ok-solid'
+                    }`}
+                    title={`Perfil: ${profile.name} (${profile.partition})`}
+                  />
+                )}
+
+                {/* Title */}
+                <span className="min-w-0 flex-1 truncate text-[11.5px] font-medium">
+                  {displayTitle}
+                </span>
+
+                {/* Multi-viewport badge */}
+                {tab.viewportCount > 1 && (
+                  <span
+                    className="shrink-0 rounded bg-accent-soft px-1 py-[1px] font-mono text-[9px] font-semibold text-accent-text"
+                    title={`${tab.viewportCount} telas abertas nesta aba`}
+                  >
+                    {tab.viewportCount}×
+                  </span>
+                )}
+
+                {/* Duplicate & Close */}
+                <div className="flex shrink-0 items-center gap-0.5">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onDuplicateTab(tab.id);
+                    }}
+                    title="Duplicar aba"
+                    className="hidden h-5 w-5 items-center justify-center rounded text-ink-muted transition hover:bg-elevated hover:text-ink group-hover:flex"
+                  >
+                    <CopyPlus className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      requestAnimatedClose(tab.id);
+                    }}
+                    title="Fechar aba (Ctrl+W)"
+                    className={`flex h-5 w-5 items-center justify-center rounded transition hover:bg-err-bg hover:text-err ${
+                      isActive
+                        ? 'text-ink-muted'
+                        : 'text-ink-subtle opacity-70 group-hover:opacity-100'
+                    }`}
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+
+        </div>
+
+        {/* New Tab (+) button — pinned outside scroll container so it is always visible with 5+ tabs */}
+        <button
+          type="button"
+          onClick={onCreateTab}
+          title="Nova aba (Ctrl+T)"
+          aria-label="Nova aba"
+          data-tab-action="create"
+          className="app-no-drag ml-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-ink-muted transition hover:bg-elevated hover:text-ink active:scale-95"
+        >
+          <Plus className="h-4 w-4" />
+        </button>
+
+        {/* Internal left drag filler */}
+        <div
+          onDoubleClick={onToggleMaximizeWindow}
+          className="app-drag-region h-full min-w-[12px] flex-1"
+        />
+      </div>
+
+      {/* Column 2 (Center): Centered NavEasy Brand Menu Trigger & Popover */}
+      <div className="app-no-drag relative mx-2 flex shrink-0 items-center justify-center">
         <button
           type="button"
           onClick={() => setMenuOpen(!brandMenuOpen)}
@@ -234,11 +416,21 @@ export const TabBar: React.FC<TabBarProps> = ({
                 ? `Menu NavEasy — Baixando v${updateState.availableVersion ?? ''} (${updateState.downloadPercent ?? 0}%)`
                 : 'Menu NavEasy — Tema, atualizações e inicialização'
           }
-          className={`relative flex h-7 w-7 items-center justify-center rounded-lg transition active:scale-95 ${
-            brandMenuOpen ? 'ring-2 ring-accent/45' : 'hover:opacity-90'
+          className={`relative flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-medium transition active:scale-95 ${
+            brandMenuOpen
+              ? 'border-accent-border bg-elevated text-ink ring-1 ring-accent/25'
+              : 'border-line bg-surface/80 text-ink-secondary hover:border-line-strong hover:bg-elevated hover:text-ink'
           }`}
         >
-          <BrandMark size="md" />
+          <SlidersHorizontal className="h-3 w-3 shrink-0 text-ink-muted" />
+          <span className="font-brand text-[11px] font-bold tracking-tight">
+            NavEasy
+          </span>
+          <ChevronDown
+            className={`h-3 w-3 shrink-0 text-ink-muted transition-transform duration-150 ${
+              brandMenuOpen ? 'rotate-180 text-ink' : ''
+            }`}
+          />
           {(updateState.status === 'available' ||
             updateState.status === 'downloading' ||
             updateState.status === 'downloaded') && (
@@ -256,7 +448,7 @@ export const TabBar: React.FC<TabBarProps> = ({
               className="fixed inset-0 z-40"
               onClick={() => setMenuOpen(false)}
             />
-            <div className="surface-popover absolute left-0 top-9 z-50 w-72 overflow-hidden rounded-xl border border-line-strong bg-surface">
+            <div className="surface-popover absolute left-1/2 top-9 z-50 w-72 -translate-x-1/2 overflow-hidden rounded-xl border border-line-strong bg-surface">
               {/* Header */}
               <div className="flex items-center justify-between border-b border-line px-3.5 py-2.5">
                 <div className="flex items-center gap-2.5">
@@ -581,211 +773,77 @@ export const TabBar: React.FC<TabBarProps> = ({
         )}
       </div>
 
-      {/* Tabs Strip */}
-      <div
-        ref={tabsScrollRef}
-        className="tab-strip-scroll flex min-w-0 items-center gap-1 overflow-x-auto py-1"
-      >
-        {tabs.map((tab, index) => {
-          const isActive = tab.id === activeTabId;
-          const isClosing = closingTabIds.has(tab.id);
-          const profile = profileMap.get(tab.profileId);
-          const displayTitle = deriveTabDisplayTitle(tab);
-          const showFavicon =
-            !tab.isLoading &&
-            isSafeHttpFavicon(tab.favicon) &&
-            !brokenFavicons.has(tab.favicon);
+      {/* Column 3 (Right): Right Drag Filler + Quick Theme Toggle + Window Controls */}
+      <div className="flex h-full min-w-0 items-center justify-end">
+        {/* Internal right drag filler */}
+        <div
+          onDoubleClick={onToggleMaximizeWindow}
+          className="app-drag-region h-full min-w-[20px] flex-1"
+        />
 
-          return (
-            <div
-              key={tab.id}
-              data-tab-id={tab.id}
-              role="tab"
-              aria-selected={isActive}
-              tabIndex={0}
-              title={`${displayTitle}${tab.url ? `\n${tab.url}` : ''}${
-                profile ? `\nPerfil: ${profile.name} (${profile.partition})` : ''
-              }${index < 9 ? `\nAtalho: Ctrl+${index + 1}` : ''}`}
-              onClick={() => {
-                if (!isActive && !isClosing) onSelectTab(tab.id);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  if (!isActive && !isClosing) onSelectTab(tab.id);
-                }
-              }}
-              onMouseDown={(e) => {
-                if (e.button === 1) {
-                  e.preventDefault();
-                }
-              }}
-              onAuxClick={(e) => {
-                if (e.button === 1) {
-                  e.preventDefault();
-                  requestAnimatedClose(tab.id);
-                }
-              }}
-              className={`app-no-drag group relative flex h-[30px] max-w-[220px] min-w-[112px] shrink-0 cursor-pointer items-center gap-1.5 overflow-hidden rounded-lg border px-2.5 text-xs transition-colors duration-150 ${
-                isClosing ? 'tab-pill-closing' : 'tab-pill-enter'
-              } ${
-                isActive
-                  ? 'border-line-strong bg-surface text-ink teltech-tab-active'
-                  : 'border-transparent bg-transparent text-ink-muted hover:bg-elevated/75 hover:text-ink'
-              }`}
-            >
-              {/* Favicon / Loading / Globe */}
-              <div className="flex h-3.5 w-3.5 shrink-0 items-center justify-center">
-                {tab.isLoading ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
-                ) : showFavicon && tab.favicon ? (
-                  <img
-                    src={tab.favicon}
-                    alt=""
-                    referrerPolicy="no-referrer"
-                    onError={() => markFaviconBroken(tab.favicon!)}
-                    className="h-3.5 w-3.5 rounded-sm object-contain"
-                  />
-                ) : (
-                  <Globe className="h-3.5 w-3.5 text-ink-muted" />
-                )}
-              </div>
-
-              {/* Isolated profile indicator dot */}
-              {profile && (profile.kind === 'temp' || !profile.isDefault) && (
-                <span
-                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                    profile.kind === 'temp' ? 'bg-warn-solid' : 'bg-ok-solid'
-                  }`}
-                  title={`Perfil: ${profile.name} (${profile.partition})`}
-                />
-              )}
-
-              {/* Title */}
-              <span className="min-w-0 flex-1 truncate text-[11.5px] font-medium">
-                {displayTitle}
-              </span>
-
-              {/* Multi-viewport badge */}
-              {tab.viewportCount > 1 && (
-                <span
-                  className="shrink-0 rounded bg-accent-soft px-1 py-[1px] font-mono text-[9px] font-semibold text-accent-text"
-                  title={`${tab.viewportCount} telas abertas nesta aba`}
-                >
-                  {tab.viewportCount}×
-                </span>
-              )}
-
-              {/* Duplicate & Close */}
-              <div className="flex shrink-0 items-center gap-0.5">
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onDuplicateTab(tab.id);
-                  }}
-                  title="Duplicar aba"
-                  className="hidden h-5 w-5 items-center justify-center rounded text-ink-muted transition hover:bg-elevated hover:text-ink group-hover:flex"
-                >
-                  <CopyPlus className="h-3 w-3" />
-                </button>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    requestAnimatedClose(tab.id);
-                  }}
-                  title="Fechar aba (Ctrl+W)"
-                  className={`flex h-5 w-5 items-center justify-center rounded transition hover:bg-err-bg hover:text-err ${
-                    isActive
-                      ? 'text-ink-muted'
-                      : 'text-ink-subtle opacity-70 group-hover:opacity-100'
-                  }`}
-                >
-                  <X className="h-3 w-3" />
-                </button>
-              </div>
-            </div>
-          );
-        })}
-
-        {/* New Tab (+) button */}
+        {/* Quick 1-click Dark / Light theme toggle */}
         <button
           type="button"
-          onClick={onCreateTab}
-          title="Nova aba (Ctrl+T)"
-          aria-label="Nova aba"
-          data-tab-action="create"
-          className="app-no-drag ml-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-ink-muted transition hover:bg-elevated hover:text-ink active:scale-95"
-        >
-          <Plus className="h-4 w-4" />
-        </button>
-      </div>
-
-      {/* Draggable empty spacer */}
-      <div
-        onDoubleClick={onToggleMaximizeWindow}
-        className="app-drag-region h-full min-w-[48px] flex-1"
-      />
-
-      {/* Quick 1-click Dark / Light theme toggle */}
-      <button
-        type="button"
-        data-theme-toggle="true"
-        onClick={() =>
-          onUpdatePreferences({ theme: isLight ? 'dark' : 'light' })
-        }
-        title={
-          isLight
-            ? 'Mudar para tema escuro (Teltech Obsidiana)'
-            : 'Mudar para tema claro (Teltech Alabastro)'
-        }
-        aria-label={isLight ? 'Ativar tema escuro' : 'Ativar tema claro'}
-        className="app-no-drag mr-1.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-ink-muted transition hover:bg-elevated hover:text-ink"
-      >
-        {isLight ? <Moon className="h-3.5 w-3.5" /> : <Sun className="h-3.5 w-3.5" />}
-      </button>
-
-      {/* Frameless Window Controls */}
-      <div className="app-no-drag flex h-full shrink-0 items-stretch">
-        <button
-          type="button"
-          onClick={onMinimizeWindow}
-          title="Minimizar"
-          aria-label="Minimizar janela"
-          data-window-control="minimize"
-          className="flex h-full w-11 items-center justify-center text-ink-muted transition hover:bg-elevated hover:text-ink"
-        >
-          <Minus className="h-3.5 w-3.5" />
-        </button>
-
-        <button
-          type="button"
-          onClick={onToggleMaximizeWindow}
-          title={windowState.isMaximized ? 'Restaurar' : 'Maximizar'}
-          aria-label={
-            windowState.isMaximized ? 'Restaurar janela' : 'Maximizar janela'
+          data-theme-toggle="true"
+          onClick={() =>
+            onUpdatePreferences({ theme: isLight ? 'dark' : 'light' })
           }
-          data-window-control="maximize"
-          className="flex h-full w-11 items-center justify-center text-ink-muted transition hover:bg-elevated hover:text-ink"
+          title={
+            isLight
+              ? 'Mudar para tema escuro (Teltech Obsidiana)'
+              : 'Mudar para tema claro (Teltech Alabastro)'
+          }
+          aria-label={isLight ? 'Ativar tema escuro' : 'Ativar tema claro'}
+          className="app-no-drag mr-1.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-ink-muted transition hover:bg-elevated hover:text-ink"
         >
-          {windowState.isMaximized ? (
-            <Copy className="h-3 w-3 rotate-90" />
+          {isLight ? (
+            <Moon className="h-3.5 w-3.5" />
           ) : (
-            <Square className="h-3 w-3" />
+            <Sun className="h-3.5 w-3.5" />
           )}
         </button>
 
-        <button
-          type="button"
-          onClick={onCloseWindow}
-          title="Fechar"
-          aria-label="Fechar janela"
-          data-window-control="close"
-          className="flex h-full w-11 items-center justify-center text-ink-muted transition hover:bg-err-solid hover:text-white"
-        >
-          <X className="h-4 w-4" />
-        </button>
+        {/* Frameless Window Controls */}
+        <div className="app-no-drag flex h-full shrink-0 items-stretch">
+          <button
+            type="button"
+            onClick={onMinimizeWindow}
+            title="Minimizar"
+            aria-label="Minimizar janela"
+            data-window-control="minimize"
+            className="flex h-full w-11 items-center justify-center text-ink-muted transition hover:bg-elevated hover:text-ink"
+          >
+            <Minus className="h-3.5 w-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleMaximizeWindow}
+            title={windowState.isMaximized ? 'Restaurar' : 'Maximizar'}
+            aria-label={
+              windowState.isMaximized ? 'Restaurar janela' : 'Maximizar janela'
+            }
+            data-window-control="maximize"
+            className="flex h-full w-11 items-center justify-center text-ink-muted transition hover:bg-elevated hover:text-ink"
+          >
+            {windowState.isMaximized ? (
+              <Copy className="h-3 w-3 rotate-90" />
+            ) : (
+              <Square className="h-3 w-3" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={onCloseWindow}
+            title="Fechar"
+            aria-label="Fechar janela"
+            data-window-control="close"
+            className="flex h-full w-11 items-center justify-center text-ink-muted transition hover:bg-err-solid hover:text-white"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
       </div>
     </nav>
   );

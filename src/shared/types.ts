@@ -1167,6 +1167,30 @@ export interface AppUpdateState {
   isPackaged: boolean;
 }
 
+export type TowerViewMode = 'home-search' | 'tower-interactive';
+
+export interface TowerRuntimeConfig {
+  hubBaseUrl: string;
+  hubWsUrl: string;
+  hubPort: number;
+  hookPort: number;
+  bridgeConnected: boolean;
+  hooksInstalled: boolean;
+  pythonSdkAvailable: boolean;
+  projectsConfigPath: string;
+  embedded: boolean;
+  hubReady: boolean;
+  error?: string | null;
+}
+
+export interface TowerHookInstallResult {
+  ok: boolean;
+  installed: boolean;
+  hookScriptPath: string;
+  hooksConfigPath: string;
+  error?: string;
+}
+
 export interface AppStateSnapshot {
   profiles: Profile[];
   activeProfileId: string;

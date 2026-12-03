@@ -62,6 +62,8 @@ import {
   type ShortcutAction,
   type SplashConfig,
   type StorageItem,
+  type TowerHookInstallResult,
+  type TowerRuntimeConfig,
   type UpdateMockRuleInput,
   type ViewportBoundsRect,
   type ViewportPresetId,
@@ -221,6 +223,11 @@ export const IPC_CHANNELS = {
   UPDATE_DOWNLOAD: 'naveasy:update:download',
   UPDATE_INSTALL: 'naveasy:update:install',
 
+  // Embedded TelTech Tower Hub & Bridge
+  TOWER_GET_RUNTIME_CONFIG: 'naveasy:tower:get-runtime-config',
+  TOWER_INSTALL_HOOKS: 'naveasy:tower:install-hooks',
+  TOWER_UNINSTALL_HOOKS: 'naveasy:tower:uninstall-hooks',
+
   // Events (Main -> Renderer)
   EVENT_VIEWPORTS_CHANGED: 'naveasy:event:viewports-changed',
   EVENT_PROFILES_CHANGED: 'naveasy:event:profiles-changed',
@@ -248,6 +255,7 @@ export const IPC_CHANNELS = {
   EVENT_REMOTE_HOST_CLIPBOARD: 'naveasy:event:remote-host-clipboard',
   EVENT_REMOTE_SECURITY_ESCAPE: 'naveasy:event:remote-security-escape',
   EVENT_UPDATE_STATE: 'naveasy:event:update-state',
+  EVENT_TOWER_STATUS: 'naveasy:event:tower-status',
 } as const;
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS];
@@ -2462,6 +2470,11 @@ export interface NavEasyApi {
   downloadUpdate(): Promise<{ ok: boolean; error?: string }>;
   installUpdateAndRestart(): Promise<{ ok: boolean }>;
 
+  // Embedded TelTech Tower Hub & Bridge
+  getTowerRuntimeConfig(): Promise<TowerRuntimeConfig>;
+  installTowerHooks(): Promise<TowerHookInstallResult>;
+  uninstallTowerHooks(): Promise<TowerHookInstallResult>;
+
   // Subscriptions (each returns unsubscribe cleanup function)
   onViewportsChanged(cb: (payload: TabStateUpdate) => void): () => void;
   onProfilesChanged(
@@ -2501,6 +2514,7 @@ export interface NavEasyApi {
     cb: (payload: { kind: 'privacy' | 'input-unblock' }) => void,
   ): () => void;
   onUpdateStateChanged(cb: (state: AppUpdateState) => void): () => void;
+  onTowerStatus(callback: (config: TowerRuntimeConfig) => void): () => void;
 }
 
 export interface NavEasySplashApi {

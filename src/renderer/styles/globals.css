@@ -244,6 +244,45 @@
   background-image: var(--start-halo);
 }
 
+/* Translucent frosted glass overlay for NavEasy Home Search floating above Teltech Tower */
+.teltech-home-glass {
+  background: rgba(10, 10, 13, 0.86);
+  border-color: rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  box-shadow:
+    0 24px 64px rgba(0, 0, 0, 0.68),
+    inset 0 1px 0 rgba(255, 255, 255, 0.1);
+}
+
+html[data-theme="light"] .teltech-home-glass {
+  background: rgba(255, 255, 255, 0.9);
+  border-color: rgba(10, 10, 12, 0.12);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  box-shadow:
+    0 20px 52px rgba(15, 23, 42, 0.18),
+    inset 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+
+.teltech-home-hint {
+  background: rgba(9, 9, 12, 0.68);
+  border-color: rgba(255, 255, 255, 0.14);
+  color: rgba(255, 255, 255, 0.8);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+html[data-theme="light"] .teltech-home-hint {
+  background: rgba(255, 255, 255, 0.8);
+  border-color: rgba(10, 10, 12, 0.12);
+  color: rgba(10, 10, 12, 0.76);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
+}
+
 .teltech-tab-active {
   box-shadow: var(--shadow-card), var(--tab-active-highlight);
 }

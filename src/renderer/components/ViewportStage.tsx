@@ -42,6 +42,7 @@ import {
   type ScreenshotMode,
   type SearchEngineId,
   type SecurityAuditReport,
+  type TowerViewMode,
   type ViewportBoundsRect,
   type ViewportState,
 } from '@shared/types';
@@ -65,6 +66,7 @@ import {
 } from '../utils/viewportLayout';
 import { BrandMark } from './BrandMark';
 import { DarkSelect } from './DarkSelect';
+import { TeltechTowerView } from '../tower/TeltechTowerView';
 
 export type StageZoomMode = 'auto' | number;
 
@@ -106,6 +108,9 @@ export interface ViewportStageProps {
   cacheDisabled: boolean;
   chromeCollapsed: boolean;
   layoutVersion: string;
+  towerMode: TowerViewMode;
+  theme: 'dark' | 'light';
+  onTowerModeChange: (mode: TowerViewMode) => void;
   onChangeStageZoom: (zoom: StageZoomMode) => void;
   onSelectViewport: (viewportId: string) => void;
   onReloadViewport: (viewportId: string) => void;
@@ -168,6 +173,9 @@ export const ViewportStage: React.FC<ViewportStageProps> = ({
   cacheDisabled,
   chromeCollapsed,
   layoutVersion,
+  towerMode,
+  theme,
+  onTowerModeChange,
   onChangeStageZoom,
   onSelectViewport,
   onReloadViewport,
@@ -1231,7 +1239,9 @@ export const ViewportStage: React.FC<ViewportStageProps> = ({
       {/* Stage Canvas (clean flat canvas, zero dot-grid) */}
       <div
         ref={stageRef}
-        className={`stage-canvas relative flex min-h-0 min-w-0 flex-1 overflow-auto ${
+        className={`stage-canvas relative flex min-h-0 min-w-0 flex-1 ${
+          isCleanStartPage ? 'overflow-hidden p-0' : 'overflow-auto'
+        } ${
           singleDesktopFluid
             ? isCleanStartPage || isFocusSingleFluid
               ? 'p-0'
@@ -1239,6 +1249,26 @@ export const ViewportStage: React.FC<ViewportStageProps> = ({
             : 'p-0'
         }`}
       >
+        {/* Pooled persistent Teltech Company 3D Tower host (mounted once; 0-rAF paused when hidden or suspended) */}
+        <div
+          data-tower-stage-host="true"
+          aria-hidden={!isCleanStartPage}
+          className={`absolute inset-0 z-0 isolate overflow-hidden ${
+            isCleanStartPage
+              ? 'pointer-events-auto visible opacity-100'
+              : 'pointer-events-none invisible opacity-0'
+          }`}
+        >
+          <TeltechTowerView
+            mode={towerMode}
+            visible={isCleanStartPage}
+            paused={!isCleanStartPage || viewsSuspended}
+            appTheme={theme}
+            onEnterInteractive={() => onTowerModeChange('tower-interactive')}
+            onReturnToHomeSearch={() => onTowerModeChange('home-search')}
+          />
+        </div>
+
         <div
           style={
             singleDesktopFluid
@@ -1254,8 +1284,10 @@ export const ViewportStage: React.FC<ViewportStageProps> = ({
           }
           className={
             singleDesktopFluid
-              ? 'flex h-full min-h-0 w-full'
-              : 'relative shrink-0'
+              ? isCleanStartPage
+                ? 'pointer-events-none relative z-10 flex h-full min-h-0 w-full'
+                : 'relative z-10 flex h-full min-h-0 w-full'
+              : 'relative z-10 shrink-0'
           }
         >
           {/* Magnetic Snap Guides (Monochrome precision hairlines visible while dragging or molding) */}
@@ -1369,17 +1401,19 @@ export const ViewportStage: React.FC<ViewportStageProps> = ({
                 className={`relative flex flex-col overflow-hidden ${
                   singleDesktopFluid ? 'h-full min-h-0' : 'shrink-0'
                 } ${
-                  isCleanStartPage || isFocusSingleFluid
-                    ? 'bg-canvas'
-                    : `rounded-xl border bg-surface surface-card ${
-                        isDraggingThis || isResizingThis
-                          ? 'border-accent shadow-lg ring-1 ring-accent/40'
-                          : isDockTarget
-                            ? 'border-accent ring-2 ring-accent/45'
-                            : isActive && viewports.length > 1
-                              ? 'border-accent-border'
-                              : 'border-line'
-                      }`
+                  isCleanStartPage
+                    ? 'pointer-events-none bg-transparent'
+                    : isFocusSingleFluid
+                      ? 'bg-canvas'
+                      : `rounded-xl border bg-surface surface-card ${
+                          isDraggingThis || isResizingThis
+                            ? 'border-accent shadow-lg ring-1 ring-accent/40'
+                            : isDockTarget
+                              ? 'border-accent ring-2 ring-accent/45'
+                              : isActive && viewports.length > 1
+                                ? 'border-accent-border'
+                                : 'border-line'
+                        }`
                 }`}
               >
                 {/* Device Header Bar (also serves as drag handle to move & dock containers) */}
@@ -1662,9 +1696,11 @@ export const ViewportStage: React.FC<ViewportStageProps> = ({
                 {/* Device Bezel / Viewport Slot */}
                 <div
                   className={
-                    singleDesktopFluid
-                      ? 'flex min-h-0 flex-1 flex-col bg-canvas'
-                      : 'flex min-h-0 flex-1 items-center justify-center bg-canvas p-2'
+                    isCleanStartPage
+                      ? 'pointer-events-none flex min-h-0 flex-1 flex-col bg-transparent'
+                      : singleDesktopFluid
+                        ? 'flex min-h-0 flex-1 flex-col bg-canvas'
+                        : 'flex min-h-0 flex-1 items-center justify-center bg-canvas p-2'
                   }
                 >
                   <div
@@ -1676,10 +1712,12 @@ export const ViewportStage: React.FC<ViewportStageProps> = ({
                       }
                     }}
                     style={slotStyle}
-                    className={`relative flex flex-col overflow-hidden bg-canvas ${
-                      singleDesktopFluid
-                        ? 'min-h-0 flex-1'
-                        : 'rounded-md ring-1 ring-line'
+                    className={`relative flex flex-col overflow-hidden ${
+                      isCleanStartPage
+                        ? 'pointer-events-none min-h-0 flex-1 bg-transparent'
+                        : singleDesktopFluid
+                          ? 'min-h-0 flex-1 bg-canvas'
+                          : 'rounded-md bg-canvas ring-1 ring-line'
                     }`}
                   >
                     {isInteracting && hasLoadedPage ? (
@@ -1783,186 +1821,243 @@ export const ViewportStage: React.FC<ViewportStageProps> = ({
                         </div>
                       </div>
                     ) : !hasLoadedPage ? (
-                      /* Clean, Uncluttered Teltech-Aligned Start Page */
-                      <div className="teltech-start-stage flex flex-1 flex-col items-center justify-center overflow-y-auto px-6 py-10">
-                        <div className="flex w-full max-w-xl flex-col items-center">
-                          {/* Subtle Teltech Telemetry Eyebrow */}
-                          <div className="mb-4 inline-flex items-center gap-2 rounded-full border border-line bg-surface/85 px-3 py-1 font-mono text-[10px] font-medium uppercase tracking-[0.16em] text-ink-muted">
-                            <span className="h-1.5 w-1.5 rounded-full bg-ok-solid" />
-                            <span>&gt;_ NAVEASY // BY TELTECH</span>
-                          </div>
-
-                          {/* Minimal Brand Wordmark */}
-                          <div className="flex items-center gap-3.5">
-                            <BrandMark size="lg" />
-                            <h1 className="font-brand text-3xl font-extrabold tracking-tight text-ink">
-                              NavEasy
-                            </h1>
-                          </div>
-
-                          {!isElectronBridge && (
-                            <p className="mt-2 text-xs text-ink-muted">
-                              Modo preview isolado — execute no Electron para
-                              renderização nativa.
-                            </p>
+                      isCleanStartPage && towerMode === 'tower-interactive' ? null : (
+                        /* Clean Start Page: translucent glass floating over live 3D Tower on clean Home, or static card in split/non-fluid viewports */
+                        <div
+                          data-home-search-overlay={
+                            isCleanStartPage ? 'true' : undefined
+                          }
+                          className={
+                            isCleanStartPage
+                              ? 'pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-between overflow-hidden px-6 py-5 sm:py-7 transition-all duration-300'
+                              : 'teltech-start-stage flex flex-1 flex-col items-center justify-center overflow-y-auto px-6 py-10'
+                          }
+                        >
+                          {isCleanStartPage && (
+                            <div className="h-1 shrink-0" aria-hidden="true" />
                           )}
 
-                          {/* Clean Search Box */}
-                          <form
-                            data-start-search-form="true"
-                            onSubmit={(e) => {
-                              e.preventDefault();
-                              const query = (
-                                startSearchInputs[vp.id] ?? ''
-                              ).trim();
-                              if (!query) return;
-                              onNavigateViewport(query, vp.id);
-                              setStartSearchInputs((prev) => ({
-                                ...prev,
-                                [vp.id]: '',
-                              }));
-                            }}
-                            className="mt-7 w-full"
+                          <div
+                            className={
+                              isCleanStartPage
+                                ? 'teltech-home-glass pointer-events-auto my-auto flex max-h-[calc(100%-3rem)] w-full max-w-[424px] flex-col items-center overflow-y-auto rounded-2xl border px-4 py-4'
+                                : 'flex w-full max-w-xl flex-col items-center'
+                            }
                           >
-                            <div className="surface-card flex h-12 w-full items-center gap-2.5 rounded-xl border border-line bg-surface px-3.5 transition focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20">
-                              <Search className="h-4 w-4 shrink-0 text-ink-muted" />
-                              <input
-                                type="text"
-                                data-start-search-input="true"
-                                value={startSearchInputs[vp.id] ?? ''}
-                                onChange={(e) =>
-                                  setStartSearchInputs((prev) => ({
-                                    ...prev,
-                                    [vp.id]: e.target.value,
-                                  }))
-                                }
-                                placeholder={`Pesquisar no ${SEARCH_ENGINES[searchEngine].label} ou digitar um endereço...`}
-                                spellCheck={false}
-                                className="min-w-0 flex-1 bg-transparent text-sm text-ink placeholder:text-ink-muted focus:outline-none"
-                              />
-                              <button
-                                type="submit"
-                                className="shrink-0 rounded-lg bg-accent px-4 py-1.5 text-xs font-semibold text-accent-fg transition hover:bg-accent-hover"
-                              >
-                                Pesquisar
-                              </button>
+                            {/* Subtle Teltech Telemetry Eyebrow */}
+                            <div
+                              className={`inline-flex items-center gap-2 rounded-full border border-line bg-surface/85 px-3 py-1 font-mono text-[10px] font-medium uppercase tracking-[0.16em] text-ink-muted ${
+                                isCleanStartPage ? 'mb-3' : 'mb-4'
+                              }`}
+                            >
+                              <span className="h-1.5 w-1.5 rounded-full bg-ok-solid" />
+                              <span>&gt;_ NAVEASY // BY TELTECH</span>
                             </div>
 
-                            {/* Subtle Search Engine Selector */}
-                            <div className="mt-2.5 flex flex-wrap items-center justify-center gap-1 text-[11px]">
-                              {(
-                                [
-                                  'google',
-                                  'duckduckgo',
-                                  'bing',
-                                  'brave',
-                                ] as SearchEngineId[]
-                              ).map((engId) => (
-                                <button
-                                  key={engId}
-                                  type="button"
-                                  data-search-engine={engId}
-                                  onClick={() => onChangeSearchEngine(engId)}
-                                  className={`rounded-md px-2.5 py-1 font-medium transition ${
-                                    searchEngine === engId
-                                      ? 'bg-accent-soft text-accent-text'
-                                      : 'text-ink-muted hover:bg-elevated hover:text-ink'
+                            {/* Minimal Brand Wordmark */}
+                            <div className="flex items-center gap-3.5">
+                              <BrandMark size="lg" />
+                              <h1 className="font-brand text-3xl font-extrabold tracking-tight text-ink">
+                                NavEasy
+                              </h1>
+                            </div>
+
+                            {!isElectronBridge && (
+                              <p className="mt-2 text-xs text-ink-muted">
+                                Modo preview isolado — execute no Electron para
+                                renderização nativa.
+                              </p>
+                            )}
+
+                            {/* Clean Search Box */}
+                            <form
+                              data-start-search-form="true"
+                              onSubmit={(e) => {
+                                e.preventDefault();
+                                const query = (
+                                  startSearchInputs[vp.id] ?? ''
+                                ).trim();
+                                if (!query) return;
+                                onNavigateViewport(query, vp.id);
+                                setStartSearchInputs((prev) => ({
+                                  ...prev,
+                                  [vp.id]: '',
+                                }));
+                              }}
+                              className={
+                                isCleanStartPage ? 'mt-5 w-full' : 'mt-7 w-full'
+                              }
+                            >
+                              <div
+                                className={`surface-card flex w-full items-center gap-2.5 rounded-xl border border-line px-3.5 transition focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20 ${
+                                  isCleanStartPage
+                                    ? 'h-11 bg-surface/90'
+                                    : 'h-12 bg-surface'
+                                }`}
+                              >
+                                <Search className="h-4 w-4 shrink-0 text-ink-muted" />
+                                <input
+                                  type="text"
+                                  data-start-search-input="true"
+                                  value={startSearchInputs[vp.id] ?? ''}
+                                  onChange={(e) =>
+                                    setStartSearchInputs((prev) => ({
+                                      ...prev,
+                                      [vp.id]: e.target.value,
+                                    }))
+                                  }
+                                  placeholder={
+                                    isCleanStartPage
+                                      ? `Pesquisar no ${SEARCH_ENGINES[searchEngine].label} ou URL...`
+                                      : `Pesquisar no ${SEARCH_ENGINES[searchEngine].label} ou digitar um endereço...`
+                                  }
+                                  spellCheck={false}
+                                  className={`min-w-0 flex-1 bg-transparent text-ink placeholder:text-ink-muted focus:outline-none ${
+                                    isCleanStartPage ? 'text-[13px]' : 'text-sm'
                                   }`}
-                                >
-                                  {SEARCH_ENGINES[engId].label}
-                                </button>
-                              ))}
-                            </div>
-                          </form>
-
-                          {/* Clean Shortcuts Grid */}
-                          <div className="mt-8 w-full">
-                            <div className="mb-2.5 flex items-center justify-between text-xs">
-                              <span className="font-medium text-ink-muted">
-                                Atalhos
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setAddingBookmarkVpId(
-                                    addingBookmarkVpId === vp.id ? null : vp.id,
-                                  )
-                                }
-                                className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-ink-muted transition hover:bg-elevated hover:text-ink"
-                              >
-                                <Plus className="h-3 w-3" />
-                                Adicionar
-                              </button>
-                            </div>
-
-                            {addingBookmarkVpId === vp.id && (
-                              <form
-                                onSubmit={handleSaveQuickBookmark}
-                                className="mb-3 flex flex-wrap gap-2 rounded-xl border border-line bg-surface p-2.5 text-left"
-                              >
-                                <input
-                                  type="text"
-                                  value={newBmLabel}
-                                  onChange={(e) => setNewBmLabel(e.target.value)}
-                                  placeholder="Nome (ex: Localhost)"
-                                  className="w-32 flex-1 rounded-lg border border-line bg-canvas px-2.5 py-1.5 text-xs text-ink placeholder:text-ink-muted focus:border-accent focus:outline-none"
-                                />
-                                <input
-                                  type="text"
-                                  value={newBmUrl}
-                                  onChange={(e) => setNewBmUrl(e.target.value)}
-                                  placeholder="localhost:3000"
-                                  className="w-40 flex-1 rounded-lg border border-line bg-canvas px-2.5 py-1.5 font-mono text-xs text-ink placeholder:text-ink-muted focus:border-accent focus:outline-none"
                                 />
                                 <button
                                   type="submit"
-                                  className="rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-accent-fg transition hover:bg-accent-hover"
+                                  className="shrink-0 rounded-lg bg-accent px-3.5 py-1.5 text-xs font-semibold text-accent-fg transition hover:bg-accent-hover"
                                 >
-                                  Salvar
+                                  Pesquisar
                                 </button>
-                              </form>
-                            )}
+                              </div>
 
-                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                              {bookmarks.map((item) => (
-                                <div
-                                  key={item.id}
-                                  className="surface-card group relative flex items-stretch rounded-xl border border-line bg-surface transition hover:border-line-strong hover:bg-surface-alt"
+                              {/* Subtle Search Engine Selector */}
+                              <div className="mt-2.5 flex flex-wrap items-center justify-center gap-1 text-[11px]">
+                                {(
+                                  [
+                                    'google',
+                                    'duckduckgo',
+                                    'bing',
+                                    'brave',
+                                  ] as SearchEngineId[]
+                                ).map((engId) => (
+                                  <button
+                                    key={engId}
+                                    type="button"
+                                    data-search-engine={engId}
+                                    onClick={() => onChangeSearchEngine(engId)}
+                                    className={`rounded-md px-2.5 py-1 font-medium transition ${
+                                      searchEngine === engId
+                                        ? 'bg-accent-soft text-accent-text'
+                                        : 'text-ink-muted hover:bg-elevated hover:text-ink'
+                                    }`}
+                                  >
+                                    {SEARCH_ENGINES[engId].label}
+                                  </button>
+                                ))}
+                              </div>
+                            </form>
+
+                            {/* Clean Shortcuts Grid */}
+                            <div
+                              className={
+                                isCleanStartPage ? 'mt-5 w-full' : 'mt-8 w-full'
+                              }
+                            >
+                              <div className="mb-2.5 flex items-center justify-between text-xs">
+                                <span className="font-medium text-ink-muted">
+                                  Atalhos
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setAddingBookmarkVpId(
+                                      addingBookmarkVpId === vp.id ? null : vp.id,
+                                    )
+                                  }
+                                  className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-ink-muted transition hover:bg-elevated hover:text-ink"
                                 >
+                                  <Plus className="h-3 w-3" />
+                                  Adicionar
+                                </button>
+                              </div>
+
+                              {addingBookmarkVpId === vp.id && (
+                                <form
+                                  onSubmit={handleSaveQuickBookmark}
+                                  className="mb-3 flex flex-wrap gap-2 rounded-xl border border-line bg-surface/95 p-2.5 text-left"
+                                >
+                                  <input
+                                    type="text"
+                                    value={newBmLabel}
+                                    onChange={(e) => setNewBmLabel(e.target.value)}
+                                    placeholder="Nome (ex: Localhost)"
+                                    className="w-32 flex-1 rounded-lg border border-line bg-canvas px-2.5 py-1.5 text-xs text-ink placeholder:text-ink-muted focus:border-accent focus:outline-none"
+                                  />
+                                  <input
+                                    type="text"
+                                    value={newBmUrl}
+                                    onChange={(e) => setNewBmUrl(e.target.value)}
+                                    placeholder="localhost:3000"
+                                    className="w-40 flex-1 rounded-lg border border-line bg-canvas px-2.5 py-1.5 font-mono text-xs text-ink placeholder:text-ink-muted focus:border-accent focus:outline-none"
+                                  />
                                   <button
-                                    type="button"
-                                    onClick={() =>
-                                      onNavigateViewport(item.url, vp.id)
-                                    }
-                                    className="flex min-w-0 flex-1 flex-col items-start px-3.5 py-2.5 text-left"
+                                    type="submit"
+                                    className="rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-accent-fg transition hover:bg-accent-hover"
                                   >
-                                    <div className="flex w-full items-center justify-between gap-2">
-                                      <span className="truncate text-xs font-medium text-ink">
-                                        {item.label}
+                                    Salvar
+                                  </button>
+                                </form>
+                              )}
+
+                              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                {bookmarks.map((item) => (
+                                  <div
+                                    key={item.id}
+                                    className={`surface-card group relative flex items-stretch rounded-xl border border-line transition hover:border-line-strong hover:bg-surface-alt ${
+                                      isCleanStartPage
+                                        ? 'bg-surface/85'
+                                        : 'bg-surface'
+                                    }`}
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        onNavigateViewport(item.url, vp.id)
+                                      }
+                                      className="flex min-w-0 flex-1 flex-col items-start px-3.5 py-2.5 text-left"
+                                    >
+                                      <div className="flex w-full items-center justify-between gap-2">
+                                        <span className="truncate text-xs font-medium text-ink">
+                                          {item.label}
+                                        </span>
+                                        <ExternalLink className="h-3 w-3 shrink-0 text-ink-subtle transition group-hover:text-accent-text" />
+                                      </div>
+                                      <span className="mt-0.5 max-w-full truncate font-mono text-[10px] text-ink-muted">
+                                        {item.desc || item.url}
                                       </span>
-                                      <ExternalLink className="h-3 w-3 shrink-0 text-ink-subtle transition group-hover:text-accent-text" />
-                                    </div>
-                                    <span className="mt-0.5 max-w-full truncate font-mono text-[10px] text-ink-muted">
-                                      {item.desc || item.url}
-                                    </span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      onRemoveBookmark(item.id);
-                                    }}
-                                    title="Remover atalho"
-                                    className="flex items-center px-2 text-ink-subtle opacity-0 transition hover:text-err group-hover:opacity-100"
-                                  >
-                                    <X className="h-3 w-3" />
-                                  </button>
-                                </div>
-                              ))}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        onRemoveBookmark(item.id);
+                                      }}
+                                      title="Remover atalho"
+                                      className="flex items-center px-2 text-ink-subtle opacity-0 transition hover:text-err group-hover:opacity-100"
+                                    >
+                                      <X className="h-3 w-3" />
+                                    </button>
+                                  </div>
+                                ))}
+                              </div>
                             </div>
                           </div>
+
+                          {isCleanStartPage && (
+                            <div
+                              data-tower-enter-hint="true"
+                              className="teltech-home-hint pointer-events-none mt-3 inline-flex shrink-0 items-center gap-2 rounded-full border px-3.5 py-1.5 font-mono text-[10.5px] font-medium tracking-wide"
+                            >
+                              <span className="h-1.5 w-1.5 rounded-full bg-ok-solid" />
+                              <span>Clique fora para abrir a Teltech Company</span>
+                            </div>
+                          )}
                         </div>
-                      </div>
+                      )
                     ) : (
                       /* Native WebContentsView paints over these slot bounds */
                       <div className="flex flex-1 items-center justify-center text-[11px] text-ink-subtle">

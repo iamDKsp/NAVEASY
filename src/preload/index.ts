@@ -327,6 +327,14 @@ const api: NavEasyApi = {
   installUpdateAndRestart: () =>
     ipcRenderer.invoke(IPC_CHANNELS.UPDATE_INSTALL),
 
+  // Embedded TelTech Tower Hub & Bridge
+  getTowerRuntimeConfig: () =>
+    ipcRenderer.invoke(IPC_CHANNELS.TOWER_GET_RUNTIME_CONFIG),
+  installTowerHooks: () =>
+    ipcRenderer.invoke(IPC_CHANNELS.TOWER_INSTALL_HOOKS),
+  uninstallTowerHooks: () =>
+    ipcRenderer.invoke(IPC_CHANNELS.TOWER_UNINSTALL_HOOKS),
+
   // Subscriptions
   onViewportsChanged: (cb) =>
     subscribe(IPC_CHANNELS.EVENT_VIEWPORTS_CHANGED, cb),
@@ -363,6 +371,7 @@ const api: NavEasyApi = {
   onRemoteSecurityEscape: (cb) =>
     subscribe(IPC_CHANNELS.EVENT_REMOTE_SECURITY_ESCAPE, cb),
   onUpdateStateChanged: (cb) => subscribe(IPC_CHANNELS.EVENT_UPDATE_STATE, cb),
+  onTowerStatus: (cb) => subscribe(IPC_CHANNELS.EVENT_TOWER_STATUS, cb),
 };
 
 contextBridge.exposeInMainWorld('naveasy', api);

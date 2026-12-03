@@ -11,6 +11,11 @@ files:
   - "!src/**"
   - "!tests/**"
   - "!**/*.map"
+extraResources:
+  - from: resources/tower
+    to: tower
+    filter:
+      - "**/*"
 npmRebuild: false
 publish:
   - provider: github

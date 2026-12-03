@@ -17,6 +17,7 @@ import type {
   MockHttpMethod,
   MockRule,
   NetworkEntry,
+  TowerViewMode,
   ViewportPresetId,
   ViewportState,
 } from '@shared/types';
@@ -157,6 +158,46 @@ export const App: React.FC = () => {
   // Stage zoom state ('auto' | numeric factor 0.25..2)
   const [stageZoom, setStageZoom] = useState<StageZoomMode>('auto');
   const [focusUrlTrigger, setFocusUrlTrigger] = useState(0);
+  // Per-tab Teltech Tower view mode ('home-search' = Floor 5 Sócios + search overlay | 'tower-interactive' = Full Tower Overview & HUD)
+  const [towerModeByTab, setTowerModeByTab] = useState<
+    Record<string, TowerViewMode>
+  >({});
+
+  const activeTowerMode: TowerViewMode =
+    (nav.activeTabId ? towerModeByTab[nav.activeTabId] : undefined) ??
+    'home-search';
+
+  const isActiveTabCleanHome =
+    nav.viewports.length === 1 &&
+    nav.viewports[0].preset === 'desktop' &&
+    nav.viewports[0].fluidMode !== false &&
+    !(nav.viewports[0].url && nav.viewports[0].url.trim().length > 0) &&
+    !nav.viewports[0].loadFailed &&
+    nav.networkCondition === 'online' &&
+    !nav.cacheDisabled &&
+    stageZoom === 'auto';
+
+  const isActiveTabCleanHomeRef = useRef(isActiveTabCleanHome);
+  isActiveTabCleanHomeRef.current = isActiveTabCleanHome;
+
+  // Prune removed tabs & reset Tower mode back to 'home-search' whenever a tab navigates to a real URL
+  useEffect(() => {
+    const liveTabById = new Map(nav.tabs.map((t) => [t.id, t]));
+    setTowerModeByTab((prev) => {
+      if (Object.keys(prev).length === 0) return prev;
+      let changed = false;
+      const next: Record<string, TowerViewMode> = {};
+      for (const [tabId, mode] of Object.entries(prev)) {
+        const tab = liveTabById.get(tabId);
+        if (!tab || (tab.url && tab.url.trim().length > 0)) {
+          changed = true;
+          continue;
+        }
+        next[tabId] = mode;
+      }
+      return changed ? next : prev;
+    });
+  }, [nav.tabs]);
   // Collapsible top chrome (Focus / Cinema mode) toggled by discreet arrow handle or Ctrl+Shift+H
   const [chromeCollapsed, setChromeCollapsed] = useState(false);
   const [chromeAnimating, setChromeAnimating] = useState(false);
@@ -469,18 +510,21 @@ export const App: React.FC = () => {
         setInspectorOpen((prev) => !prev);
         break;
       case 'zoom-in':
+        if (isActiveTabCleanHomeRef.current) break;
         setStageZoom((prev) => {
           const base = typeof prev === 'number' ? prev : 1;
           return Number(Math.min(2, base + 0.1).toFixed(2));
         });
         break;
       case 'zoom-out':
+        if (isActiveTabCleanHomeRef.current) break;
         setStageZoom((prev) => {
           const base = typeof prev === 'number' ? prev : 1;
           return Number(Math.max(0.25, base - 0.1).toFixed(2));
         });
         break;
       case 'zoom-reset':
+        if (isActiveTabCleanHomeRef.current) break;
         setStageZoom('auto');
         break;
       default:
@@ -762,6 +806,85 @@ export const App: React.FC = () => {
     void nav.createTab();
   }, [nav]);
 
+  const handleTowerModeChange = useCallback(
+    (mode: TowerViewMode) => {
+      const targetTabId = nav.activeTabId;
+      if (!targetTabId) return;
+      setTowerModeByTab((prev) => {
+        if ((prev[targetTabId] ?? 'home-search') === mode) return prev;
+        return { ...prev, [targetTabId]: mode };
+      });
+    },
+    [nav.activeTabId],
+  );
+
+  const handleTowerLogoClick = useCallback(async () => {
+    setChromeCollapsedAnimated(false);
+    const currentTabId = nav.activeTabId;
+    if (isActiveTabCleanHome && currentTabId) {
+      setTowerModeByTab((prev) => {
+        const current = prev[currentTabId] ?? 'home-search';
+        return {
+          ...prev,
+          [currentTabId]:
+            current === 'tower-interactive'
+              ? 'home-search'
+              : 'tower-interactive',
+        };
+      });
+      return;
+    }
+
+    const existingHomeTab = nav.tabs.find(
+      (t) => !(t.url && t.url.trim().length > 0) && t.viewportCount === 1,
+    );
+    if (existingHomeTab) {
+      setTowerModeByTab((prev) => ({
+        ...prev,
+        [existingHomeTab.id]: 'tower-interactive',
+      }));
+      if (stageZoom !== 'auto') {
+        setStageZoom('auto');
+      }
+      if (existingHomeTab.id !== currentTabId) {
+        await nav.switchTab(existingHomeTab.id);
+      }
+      return;
+    }
+
+    if (stageZoom !== 'auto') {
+      setStageZoom('auto');
+    }
+    const created = await nav.createTab();
+    if (created?.id) {
+      setTowerModeByTab((prev) => ({
+        ...prev,
+        [created.id]: 'tower-interactive',
+      }));
+    }
+  }, [
+    isActiveTabCleanHome,
+    nav,
+    setChromeCollapsedAnimated,
+    stageZoom,
+  ]);
+
+  const handleNavigate = useCallback(
+    (url: string, viewportId?: string) => {
+      const currentTabId = nav.activeTabId;
+      if (currentTabId) {
+        setTowerModeByTab((prev) => {
+          if (!prev[currentTabId]) return prev;
+          const next = { ...prev };
+          delete next[currentTabId];
+          return next;
+        });
+      }
+      void nav.navigate(url, viewportId);
+    },
+    [nav],
+  );
+
   const layoutVersion = `${nav.activeTabId ?? ''}-${inspectorOpen}-${inspectorDock}-${currentInspectorSize}-${Boolean(nav.notice)}-${nav.isElectronBridge}-${stageZoom}-${chromeCollapsed}`;
 
   return (
@@ -790,6 +913,10 @@ export const App: React.FC = () => {
               remoteActiveSessions={remote.remoteState.activeSessionsCount}
               appVersion={nav.appVersions.app}
               updateState={effectiveUpdateState}
+              isTowerInteractive={
+                isActiveTabCleanHome && activeTowerMode === 'tower-interactive'
+              }
+              onTowerLogoClick={() => void handleTowerLogoClick()}
               onSelectTab={(tabId) => void nav.switchTab(tabId)}
               onCreateTab={handleCreateTab}
               onCloseTab={(tabId) => void nav.closeTab(tabId)}
@@ -833,7 +960,7 @@ export const App: React.FC = () => {
               activeMockCount={activeMockCount}
               consoleErrorCount={consoleErrorCount}
               focusUrlTrigger={focusUrlTrigger}
-              onNavigate={(url) => void nav.navigate(url)}
+              onNavigate={(url) => handleNavigate(url)}
               onGoBack={() => void nav.goBack()}
               onGoForward={() => void nav.goForward()}
               onReload={() => void nav.reload()}
@@ -975,6 +1102,9 @@ export const App: React.FC = () => {
             cacheDisabled={nav.cacheDisabled}
             chromeCollapsed={chromeCollapsed}
             layoutVersion={layoutVersion}
+            towerMode={activeTowerMode}
+            theme={nav.preferences.theme}
+            onTowerModeChange={handleTowerModeChange}
             onChangeStageZoom={setStageZoom}
             onSelectViewport={(id) => void nav.setActiveViewport(id)}
             onReloadViewport={(id) => void nav.reload(id)}
@@ -996,7 +1126,7 @@ export const App: React.FC = () => {
             }
             onToggleDevTools={(vp) => void nav.toggleDevTools(vp)}
             onCloseViewport={(id) => void nav.closeViewport(id)}
-            onNavigateViewport={(url, vpId) => void nav.navigate(url, vpId)}
+            onNavigateViewport={(url, vpId) => handleNavigate(url, vpId)}
             onChangeSearchEngine={(eng) => void nav.setSearchEngine(eng)}
             onAddBookmark={nav.addBookmark}
             onRemoveBookmark={(id) => void nav.removeBookmark(id)}
