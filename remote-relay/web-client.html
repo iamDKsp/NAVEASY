@@ -2097,9 +2097,9 @@
             if (fm) existingFmtpPts.add(fm[1]);
           }
 
-          const minKbps = isMobileClient ? 300 : 800;
-          const startKbps = isMobileClient ? 1600 : 3500;
-          const maxKbps = isMobileClient ? 4200 : 8000;
+          const minKbps = isMobileClient ? 280 : 700;
+          const startKbps = isMobileClient ? 1400 : 2800;
+          const maxKbps = isMobileClient ? 3500 : 6500;
           const params =
             'x-google-min-bitrate=' + minKbps +
             ';x-google-start-bitrate=' + startKbps +
@@ -2363,8 +2363,8 @@
           const trackKind = kind || (receiver.track ? receiver.track.kind : '');
           if (trackKind !== 'video') return;
           try {
-            if ('playoutDelayHint' in receiver) receiver.playoutDelayHint = 0;
-            if ('jitterBufferTarget' in receiver) receiver.jitterBufferTarget = 0;
+            // Gentle 20ms playout hint cuts smoothing lag without causing TURN/Wi-Fi packet-drop stutter
+            if ('playoutDelayHint' in receiver) receiver.playoutDelayHint = 0.02;
           } catch {}
         }
 
@@ -2441,13 +2441,6 @@
         function sendFastMoveNow(nx, ny) {
           const rx = Number(nx.toFixed(4));
           const ry = Number(ny.toFixed(4));
-          if (fastDc && fastDc.readyState === 'open') {
-            fastMoveSeq += 1;
-            try {
-              fastDc.send('m|' + rx + '|' + ry + '|' + fastMoveSeq);
-              return;
-            } catch {}
-          }
           sendControl({ t: 'mm', x: rx, y: ry });
         }
 
@@ -2989,10 +2982,7 @@
               };
 
               pc.ondatachannel = (e) => {
-                if (e.channel && e.channel.label === 'input-fast') {
-                  fastDc = e.channel;
-                  return;
-                }
+                if (e.channel && e.channel.label === 'input-fast') return;
                 dc = e.channel;
                 dc.onopen = () => {
                   sendControl({ t: 'client-profile', profile: clientProfile });

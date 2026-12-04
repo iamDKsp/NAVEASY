@@ -194,56 +194,56 @@ export function resolveRemoteStreamProfile(
 ): RemoteStreamProfile {
   const isMobile = clientProfile === 'mobile';
   if (preset === 'speed') {
-    const maxKbps = isMobile ? 1800 : 3500;
+    const maxKbps = isMobile ? 1500 : 2500;
     return {
       preset,
       clientProfile,
-      minBitrateKbps: isMobile ? 180 : 300,
-      startBitrateKbps: isMobile ? 700 : 1500,
+      minBitrateKbps: isMobile ? 180 : 250,
+      startBitrateKbps: isMobile ? 600 : 1000,
       maxBitrateKbps: maxKbps,
       maxBitrate: maxKbps * 1000,
-      maxFramerate: isMobile ? 30 : 60,
+      maxFramerate: isMobile ? 24 : 45,
       scaleResolutionDownBy: isMobile ? 1.5 : 1.25,
       degradationPreference: 'maintain-framerate',
       relayMaxWidth: isMobile ? 960 : 1024,
       relayJpegQuality: isMobile ? 0.52 : 0.58,
-      relayIntervalMs: isMobile ? 75 : 42,
+      relayIntervalMs: isMobile ? 85 : 55,
       relayMaxInFlight: 2,
     };
   }
   if (preset === 'best') {
-    const maxKbps = isMobile ? 6500 : 12000;
+    const maxKbps = isMobile ? 5500 : 10000;
     return {
       preset,
       clientProfile,
-      minBitrateKbps: isMobile ? 500 : 1200,
-      startBitrateKbps: isMobile ? 2500 : 5000,
+      minBitrateKbps: isMobile ? 450 : 1000,
+      startBitrateKbps: isMobile ? 2200 : 4000,
       maxBitrateKbps: maxKbps,
       maxBitrate: maxKbps * 1000,
-      maxFramerate: 60,
+      maxFramerate: 30,
       scaleResolutionDownBy: 1,
       degradationPreference: 'maintain-resolution',
       relayMaxWidth: isMobile ? 1440 : 1600,
       relayJpegQuality: isMobile ? 0.76 : 0.84,
-      relayIntervalMs: isMobile ? 60 : 48,
+      relayIntervalMs: isMobile ? 70 : 55,
       relayMaxInFlight: isMobile ? 2 : 3,
     };
   }
-  // 'auto' (Ultra-Low-Latency Balanced): 60fps desktop, hardware H.264 friendly, zero frame-drop stalls
-  const maxKbps = isMobile ? 4200 : 8000;
+  // 'auto' (Balanced Sharp + Low Latency): preserves crisp desktop text (never crushes resolution)
+  const maxKbps = isMobile ? 3500 : 6500;
   return {
     preset: 'auto',
     clientProfile,
-    minBitrateKbps: isMobile ? 300 : 800,
-    startBitrateKbps: isMobile ? 1600 : 3500,
+    minBitrateKbps: isMobile ? 280 : 700,
+    startBitrateKbps: isMobile ? 1400 : 2800,
     maxBitrateKbps: maxKbps,
     maxBitrate: maxKbps * 1000,
-    maxFramerate: isMobile ? 45 : 60,
+    maxFramerate: isMobile ? 28 : 35,
     scaleResolutionDownBy: 1,
-    degradationPreference: 'maintain-framerate',
+    degradationPreference: 'balanced',
     relayMaxWidth: isMobile ? 1120 : 1440,
     relayJpegQuality: isMobile ? 0.64 : 0.74,
-    relayIntervalMs: isMobile ? 65 : 45,
+    relayIntervalMs: isMobile ? 75 : 55,
     relayMaxInFlight: isMobile ? 2 : 3,
   };
 }

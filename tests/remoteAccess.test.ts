@@ -1021,8 +1021,8 @@ describe('NavEasy Remote — Auth, Input Mapping & Signaling Relay', () => {
     expect(sorted.some((c) => c.mimeType === 'video/rtx')).toBe(true);
 
     const desktopAuto = resolveRemoteStreamProfile('auto', 'desktop');
-    expect(desktopAuto.maxFramerate).toBe(60);
-    expect(desktopAuto.degradationPreference).toBe('maintain-framerate');
+    expect(desktopAuto.maxFramerate).toBe(35);
+    expect(desktopAuto.degradationPreference).toBe('balanced');
 
     expect(
       validateRemoteInputPayload({

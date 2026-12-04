@@ -7,7 +7,6 @@ import {
   parseRemoteWebLink,
   relayHttpToWsBase,
   resolveRemoteStreamProfile,
-  sortVideoCodecsForLowLatency,
   tuneVideoSdpForProfile,
 } from '@shared/remoteConfig';
 import type {
@@ -191,7 +190,7 @@ async function captureDesktopDisplayStream(
     chromeMediaSourceId: sourceId,
     maxWidth: 1920,
     maxHeight: 1080,
-    maxFrameRate: 60,
+    maxFrameRate: 45,
   };
 
   let stream: MediaStream;
@@ -227,37 +226,11 @@ async function captureDesktopDisplayStream(
   const videoTrack = stream.getVideoTracks()[0];
   if (videoTrack && 'contentHint' in videoTrack) {
     try {
-      // 'motion' unlocks 60fps pacing & GPU hardware encoding instead of CPU screenshare throttling
-      videoTrack.contentHint = 'motion';
+      // 'detail' keeps desktop text & UI razor-sharp (never blurs into webcam macroblocks)
+      videoTrack.contentHint = 'detail';
     } catch {}
   }
   return stream;
-}
-
-function applyLowLatencyVideoCodecPreferences(pc: RTCPeerConnection): void {
-  try {
-    if (
-      typeof RTCRtpSender === 'undefined' ||
-      typeof RTCRtpSender.getCapabilities !== 'function'
-    ) {
-      return;
-    }
-    const caps = RTCRtpSender.getCapabilities('video');
-    if (!caps?.codecs || caps.codecs.length === 0) return;
-    const preferred = sortVideoCodecsForLowLatency(caps.codecs);
-    for (const transceiver of pc.getTransceivers()) {
-      const kind =
-        transceiver.sender?.track?.kind || transceiver.receiver?.track?.kind;
-      if (
-        kind === 'video' &&
-        typeof transceiver.setCodecPreferences === 'function'
-      ) {
-        transceiver.setCodecPreferences(preferred);
-      }
-    }
-  } catch {
-    // Some WebRTC implementations reject custom codec ordering — safe to fall back
-  }
 }
 
 function applyLowLatencyReceiverHints(
@@ -270,13 +243,10 @@ function applyLowLatencyReceiverHints(
   try {
     const r = receiver as RTCRtpReceiver & {
       playoutDelayHint?: number;
-      jitterBufferTarget?: number | null;
     };
+    // Gentle 20ms playout hint cuts Chromium's ~100ms default smoothing buffer WITHOUT causing packet-drop stalls over TURN/Wi-Fi
     if ('playoutDelayHint' in r) {
-      r.playoutDelayHint = 0;
-    }
-    if ('jitterBufferTarget' in r) {
-      r.jitterBufferTarget = 0;
+      r.playoutDelayHint = 0.02;
     }
   } catch {
     // Ignore unsupported browser hints
@@ -295,7 +265,7 @@ function tuneVideoSenderForQuality(
   const profile = resolveRemoteStreamProfile(preset, clientProfile);
   try {
     if (sender.track && 'contentHint' in sender.track) {
-      sender.track.contentHint = preset === 'best' ? 'detail' : 'motion';
+      sender.track.contentHint = preset === 'speed' ? 'motion' : 'detail';
     }
   } catch {}
   try {
@@ -326,10 +296,7 @@ interface ActiveHostPeer {
   ws: WebSocket;
   pc: RTCPeerConnection;
   dc: RTCDataChannel | null;
-  fastDc: RTCDataChannel | null;
-  lastFastMoveSeq: number;
   stream: MediaStream | null;
-  audioTrack: MediaStreamTrack | null;
   activeSourceId: string;
   lastDisplays: RemoteDisplayInfo[];
   quality: RemoteQualityPreset;
@@ -580,8 +547,6 @@ export function useRemoteAccess(options: {
   const viewerWsRef = useRef<WebSocket | null>(null);
   const viewerPcRef = useRef<RTCPeerConnection | null>(null);
   const viewerDcRef = useRef<RTCDataChannel | null>(null);
-  const viewerFastDcRef = useRef<RTCDataChannel | null>(null);
-  const viewerFastMoveSeqRef = useRef<number>(0);
   const viewerSessionIdRef = useRef<string | null>(null);
   const viewerConnectSeqRef = useRef<number>(0);
   const viewerCancelPendingRef = useRef<(() => void) | null>(null);
@@ -692,18 +657,12 @@ export function useRemoteAccess(options: {
       peer.parallelCanvas = null;
       peer.parallelCtx = null;
       try {
-        peer.fastDc?.close();
-      } catch {}
-      try {
         peer.dc?.close();
       } catch {}
       try {
         peer.pc.close();
       } catch {}
       peer.stream?.getTracks().forEach((t) => t.stop());
-      try {
-        peer.audioTrack?.stop();
-      } catch {}
     }
     setHostChats((prev) => {
       if (!(sessionId in prev)) return prev;
@@ -1412,10 +1371,7 @@ export function useRemoteAccess(options: {
         return;
       }
 
-      if (cmd.t === 'audio-toggle' && typeof cmd.enabled === 'boolean') {
-        if (peerRecord.audioTrack) {
-          peerRecord.audioTrack.enabled = cmd.enabled;
-        }
+      if (cmd.t === 'audio-toggle') {
         return;
       }
 
@@ -1463,19 +1419,13 @@ export function useRemoteAccess(options: {
         if (!primary) {
           throw new Error('Nenhum monitor disponível para captura');
         }
+        // Capture VIDEO ONLY by default (single MediaStream, single track):
+        // 1) Completely eliminates Chromium's 60-150ms WebRTC A/V lip-sync delay
+        // 2) 100% compatible with ALL clients (old web-client.html + desktop) because ontrack fires once with video!
         const stream = await captureDesktopDisplayStream(
           primary.sourceId,
-          true,
+          false,
         );
-        const videoTrack = stream.getVideoTracks()[0] ?? null;
-        const audioTrack = stream.getAudioTracks()[0] ?? null;
-        if (!videoTrack) {
-          throw new Error('Falha ao capturar vídeo do monitor selecionado');
-        }
-        // Separate video & audio into distinct MediaStreams (distinct SDP msids)
-        // so Chromium WebRTC NEVER locks video playout delay to the NetEq audio jitter buffer (saves 60-150ms!)
-        const videoOnlyStream = new MediaStream([videoTrack]);
-        const audioOnlyStream = audioTrack ? new MediaStream([audioTrack]) : null;
 
         const iceServers = await fetchIceServers(effectiveRelayUrl);
         const pc = new RTCPeerConnection({ iceServers });
@@ -1487,10 +1437,7 @@ export function useRemoteAccess(options: {
           ws,
           pc,
           dc: null,
-          fastDc: null,
-          lastFastMoveSeq: 0,
-          stream: videoOnlyStream,
-          audioTrack,
+          stream,
           activeSourceId: primary.sourceId,
           lastDisplays: displays,
           quality: 'auto',
@@ -1522,69 +1469,16 @@ export function useRemoteAccess(options: {
         };
         hostPeersRef.current.set(sid, peerRecord);
 
-        pc.addTrack(videoTrack, videoOnlyStream);
-        if (audioTrack && audioOnlyStream) {
-          pc.addTrack(audioTrack, audioOnlyStream);
-        }
-        applyLowLatencyVideoCodecPreferences(pc);
+        stream.getTracks().forEach((track) => pc.addTrack(track, stream));
         tuneVideoSenderForQuality(
           pc,
           peerRecord.quality,
           peerRecord.clientProfile,
         );
 
+        // Single reliable 'control' DataChannel ensures 100% compatibility across all desktop & web/mobile clients
         const dc = pc.createDataChannel('control', { ordered: true });
         peerRecord.dc = dc;
-
-        // Dedicated unordered, zero-retransmit channel exclusively for high-frequency mouse moves (mm)
-        // Eliminates SCTP head-of-line blocking under packet loss or file transfer bursts
-        const fastDc = pc.createDataChannel('input-fast', {
-          ordered: false,
-          maxRetransmits: 0,
-        });
-        peerRecord.fastDc = fastDc;
-        fastDc.onmessage = (dcEv) => {
-          const raw = String(dcEv.data);
-          let x: number;
-          let y: number;
-          let seq = 0;
-          if (raw.charCodeAt(0) === 109 && raw.charCodeAt(1) === 124) {
-            // Ultra-compact wire format: "m|<x>|<y>|<seq>"
-            const parts = raw.split('|');
-            if (parts.length < 3) return;
-            x = Number(parts[1]);
-            y = Number(parts[2]);
-            seq = parts.length >= 4 ? Number(parts[3]) : 0;
-          } else {
-            try {
-              const parsed = JSON.parse(raw) as {
-                t?: string;
-                x?: number;
-                y?: number;
-                q?: number;
-              };
-              if (parsed.t !== 'mm') return;
-              x = Number(parsed.x);
-              y = Number(parsed.y);
-              seq = typeof parsed.q === 'number' ? parsed.q : 0;
-            } catch {
-              return;
-            }
-          }
-          if (!Number.isFinite(x) || !Number.isFinite(y)) return;
-          if (seq > 0) {
-            if (seq <= peerRecord.lastFastMoveSeq) return;
-            peerRecord.lastFastMoveSeq = seq;
-          }
-          const evObj: RemoteInputEvent = { t: 'mm', x, y };
-          if (typeof api.remoteInjectInputFast === 'function') {
-            api.remoteInjectInputFast(sid, peerRecord.activeSourceId, evObj);
-          } else {
-            void api
-              .remoteInjectInput(sid, peerRecord.activeSourceId, evObj)
-              .catch(() => {});
-          }
-        };
 
         dc.onopen = () => {
           if (peerRecord.iceFallbackTimer !== null) {
@@ -2189,7 +2083,6 @@ export function useRemoteAccess(options: {
     cancelledTransfersRef.current.clear();
 
     const dc = viewerDcRef.current;
-    const fastDc = viewerFastDcRef.current;
     const pc = viewerPcRef.current;
     const ws = viewerWsRef.current;
     const sid = viewerSessionIdRef.current;
@@ -2199,17 +2092,12 @@ export function useRemoteAccess(options: {
       } catch {}
     }
     viewerDcRef.current = null;
-    viewerFastDcRef.current = null;
-    viewerFastMoveSeqRef.current = 0;
     viewerPcRef.current = null;
     viewerWsRef.current = null;
     viewerSessionIdRef.current = null;
     viewerFallbackActiveRef.current = false;
     viewerHasFrameRef.current = false;
     lastViewerFallbackFrameRef.current = null;
-    try {
-      fastDc?.close();
-    } catch {}
     try {
       dc?.close();
     } catch {}
@@ -2257,14 +2145,6 @@ export function useRemoteAccess(options: {
 
   const sendViewerFastMove = useCallback(
     (x: number, y: number) => {
-      const fastDc = viewerFastDcRef.current;
-      if (fastDc && fastDc.readyState === 'open') {
-        const seq = ++viewerFastMoveSeqRef.current;
-        try {
-          fastDc.send(`m|${x}|${y}|${seq}`);
-          return;
-        } catch {}
-      }
       sendViewerControl({ t: 'mm', x, y });
     },
     [sendViewerControl],
@@ -2659,19 +2539,13 @@ export function useRemoteAccess(options: {
               viewerWsRef.current = null;
             }
             const dc = viewerDcRef.current;
-            const fastDc = viewerFastDcRef.current;
             const pc = viewerPcRef.current;
             viewerDcRef.current = null;
-            viewerFastDcRef.current = null;
-            viewerFastMoveSeqRef.current = 0;
             viewerPcRef.current = null;
             viewerSessionIdRef.current = null;
             viewerFallbackActiveRef.current = false;
             viewerHasFrameRef.current = false;
             lastViewerFallbackFrameRef.current = null;
-            try {
-              fastDc?.close();
-            } catch {}
             try {
               dc?.close();
             } catch {}
@@ -3101,15 +2975,11 @@ export function useRemoteAccess(options: {
 
               pc.ondatachannel = (e) => {
                 const ch = e.channel;
-                if (ch.label === 'input-fast') {
-                  viewerFastDcRef.current = ch;
-                  return;
-                }
+                if (ch.label === 'input-fast') return;
                 viewerDcRef.current = ch;
                 ch.onopen = () => {
-                  // Start muted cleanly on host (saves CPU/bandwidth) & release any lingering host modifiers
+                  // Release any lingering host modifiers cleanly on connect
                   try {
-                    ch.send(JSON.stringify({ t: 'audio-toggle', enabled: false }));
                     ch.send(JSON.stringify({ t: 'rel' }));
                   } catch {}
                 };
