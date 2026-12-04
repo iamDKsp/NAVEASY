@@ -1,6 +1,6 @@
 {
   "name": "naveasy",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "private": true,
   "description": "NavEasy — Desktop browser for web development, responsive multi-viewport testing, API/JWT inspection, CDP mocking, and security auditing.",
   "author": "Teltech",
