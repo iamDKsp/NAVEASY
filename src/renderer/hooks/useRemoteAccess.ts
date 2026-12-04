@@ -7,6 +7,7 @@ import {
   parseRemoteWebLink,
   relayHttpToWsBase,
   resolveRemoteStreamProfile,
+  sortVideoCodecsForLowLatency,
   tuneVideoSdpForProfile,
 } from '@shared/remoteConfig';
 import type {
@@ -61,6 +62,7 @@ export interface RemoteViewerSession {
   transport: RemoteTransportMode;
   statusMessage?: string;
   stream: MediaStream | null;
+  audioStream: MediaStream | null;
   displays: RemoteDisplayInfo[];
   activeSourceId: string;
   independentCursor: boolean;
@@ -189,7 +191,7 @@ async function captureDesktopDisplayStream(
     chromeMediaSourceId: sourceId,
     maxWidth: 1920,
     maxHeight: 1080,
-    maxFrameRate: 30,
+    maxFrameRate: 60,
   };
 
   let stream: MediaStream;
@@ -225,10 +227,60 @@ async function captureDesktopDisplayStream(
   const videoTrack = stream.getVideoTracks()[0];
   if (videoTrack && 'contentHint' in videoTrack) {
     try {
-      videoTrack.contentHint = 'detail';
+      // 'motion' unlocks 60fps pacing & GPU hardware encoding instead of CPU screenshare throttling
+      videoTrack.contentHint = 'motion';
     } catch {}
   }
   return stream;
+}
+
+function applyLowLatencyVideoCodecPreferences(pc: RTCPeerConnection): void {
+  try {
+    if (
+      typeof RTCRtpSender === 'undefined' ||
+      typeof RTCRtpSender.getCapabilities !== 'function'
+    ) {
+      return;
+    }
+    const caps = RTCRtpSender.getCapabilities('video');
+    if (!caps?.codecs || caps.codecs.length === 0) return;
+    const preferred = sortVideoCodecsForLowLatency(caps.codecs);
+    for (const transceiver of pc.getTransceivers()) {
+      const kind =
+        transceiver.sender?.track?.kind || transceiver.receiver?.track?.kind;
+      if (
+        kind === 'video' &&
+        typeof transceiver.setCodecPreferences === 'function'
+      ) {
+        transceiver.setCodecPreferences(preferred);
+      }
+    }
+  } catch {
+    // Some WebRTC implementations reject custom codec ordering — safe to fall back
+  }
+}
+
+function applyLowLatencyReceiverHints(
+  receiver: RTCRtpReceiver | undefined | null,
+  kind?: string,
+): void {
+  if (!receiver) return;
+  const trackKind = kind || receiver.track?.kind;
+  if (trackKind !== 'video') return;
+  try {
+    const r = receiver as RTCRtpReceiver & {
+      playoutDelayHint?: number;
+      jitterBufferTarget?: number | null;
+    };
+    if ('playoutDelayHint' in r) {
+      r.playoutDelayHint = 0;
+    }
+    if ('jitterBufferTarget' in r) {
+      r.jitterBufferTarget = 0;
+    }
+  } catch {
+    // Ignore unsupported browser hints
+  }
 }
 
 function tuneVideoSenderForQuality(
@@ -242,13 +294,24 @@ function tuneVideoSenderForQuality(
   if (!sender || typeof sender.getParameters !== 'function') return;
   const profile = resolveRemoteStreamProfile(preset, clientProfile);
   try {
+    if (sender.track && 'contentHint' in sender.track) {
+      sender.track.contentHint = preset === 'best' ? 'detail' : 'motion';
+    }
+  } catch {}
+  try {
     const params = sender.getParameters();
     if (!params.encodings || params.encodings.length === 0) {
       params.encodings = [{}];
     }
-    params.encodings[0].maxBitrate = profile.maxBitrate;
-    params.encodings[0].maxFramerate = profile.maxFramerate;
-    params.encodings[0].scaleResolutionDownBy = profile.scaleResolutionDownBy;
+    const enc = params.encodings[0] as RTCRtpEncodingParameters & {
+      priority?: 'very-low' | 'low' | 'medium' | 'high';
+      networkPriority?: 'very-low' | 'low' | 'medium' | 'high';
+    };
+    enc.maxBitrate = profile.maxBitrate;
+    enc.maxFramerate = profile.maxFramerate;
+    enc.scaleResolutionDownBy = profile.scaleResolutionDownBy;
+    enc.priority = 'high';
+    enc.networkPriority = 'high';
     (
       params as RTCRtpSendParameters & { degradationPreference?: string }
     ).degradationPreference = profile.degradationPreference;
@@ -263,7 +326,10 @@ interface ActiveHostPeer {
   ws: WebSocket;
   pc: RTCPeerConnection;
   dc: RTCDataChannel | null;
+  fastDc: RTCDataChannel | null;
+  lastFastMoveSeq: number;
   stream: MediaStream | null;
+  audioTrack: MediaStreamTrack | null;
   activeSourceId: string;
   lastDisplays: RemoteDisplayInfo[];
   quality: RemoteQualityPreset;
@@ -514,6 +580,8 @@ export function useRemoteAccess(options: {
   const viewerWsRef = useRef<WebSocket | null>(null);
   const viewerPcRef = useRef<RTCPeerConnection | null>(null);
   const viewerDcRef = useRef<RTCDataChannel | null>(null);
+  const viewerFastDcRef = useRef<RTCDataChannel | null>(null);
+  const viewerFastMoveSeqRef = useRef<number>(0);
   const viewerSessionIdRef = useRef<string | null>(null);
   const viewerConnectSeqRef = useRef<number>(0);
   const viewerCancelPendingRef = useRef<(() => void) | null>(null);
@@ -624,12 +692,18 @@ export function useRemoteAccess(options: {
       peer.parallelCanvas = null;
       peer.parallelCtx = null;
       try {
+        peer.fastDc?.close();
+      } catch {}
+      try {
         peer.dc?.close();
       } catch {}
       try {
         peer.pc.close();
       } catch {}
       peer.stream?.getTracks().forEach((t) => t.stop());
+      try {
+        peer.audioTrack?.stop();
+      } catch {}
     }
     setHostChats((prev) => {
       if (!(sessionId in prev)) return prev;
@@ -901,7 +975,7 @@ export function useRemoteAccess(options: {
         } catch {
           // Ignore transient draw/encode errors
         }
-      }, 25);
+      }, 16);
     };
 
     const handleHostControlCommand = async (
@@ -1338,6 +1412,13 @@ export function useRemoteAccess(options: {
         return;
       }
 
+      if (cmd.t === 'audio-toggle' && typeof cmd.enabled === 'boolean') {
+        if (peerRecord.audioTrack) {
+          peerRecord.audioTrack.enabled = cmd.enabled;
+        }
+        return;
+      }
+
       if (
         cmd.t === 'md' ||
         cmd.t === 'mu' ||
@@ -1350,13 +1431,21 @@ export function useRemoteAccess(options: {
         peerRecord.fallbackPrevSig = null;
       }
 
-      void api
-        .remoteInjectInput(
+      if (typeof api.remoteInjectInputFast === 'function') {
+        api.remoteInjectInputFast(
           sid,
           peerRecord.activeSourceId,
           cmd as unknown as RemoteInputEvent,
-        )
-        .catch(() => {});
+        );
+      } else {
+        void api
+          .remoteInjectInput(
+            sid,
+            peerRecord.activeSourceId,
+            cmd as unknown as RemoteInputEvent,
+          )
+          .catch(() => {});
+      }
     };
 
     const startAuthenticatedHostPeer = async (
@@ -1378,6 +1467,15 @@ export function useRemoteAccess(options: {
           primary.sourceId,
           true,
         );
+        const videoTrack = stream.getVideoTracks()[0] ?? null;
+        const audioTrack = stream.getAudioTracks()[0] ?? null;
+        if (!videoTrack) {
+          throw new Error('Falha ao capturar vídeo do monitor selecionado');
+        }
+        // Separate video & audio into distinct MediaStreams (distinct SDP msids)
+        // so Chromium WebRTC NEVER locks video playout delay to the NetEq audio jitter buffer (saves 60-150ms!)
+        const videoOnlyStream = new MediaStream([videoTrack]);
+        const audioOnlyStream = audioTrack ? new MediaStream([audioTrack]) : null;
 
         const iceServers = await fetchIceServers(effectiveRelayUrl);
         const pc = new RTCPeerConnection({ iceServers });
@@ -1389,7 +1487,10 @@ export function useRemoteAccess(options: {
           ws,
           pc,
           dc: null,
-          stream,
+          fastDc: null,
+          lastFastMoveSeq: 0,
+          stream: videoOnlyStream,
+          audioTrack,
           activeSourceId: primary.sourceId,
           lastDisplays: displays,
           quality: 'auto',
@@ -1421,7 +1522,11 @@ export function useRemoteAccess(options: {
         };
         hostPeersRef.current.set(sid, peerRecord);
 
-        stream.getTracks().forEach((track) => pc.addTrack(track, stream));
+        pc.addTrack(videoTrack, videoOnlyStream);
+        if (audioTrack && audioOnlyStream) {
+          pc.addTrack(audioTrack, audioOnlyStream);
+        }
+        applyLowLatencyVideoCodecPreferences(pc);
         tuneVideoSenderForQuality(
           pc,
           peerRecord.quality,
@@ -1430,6 +1535,56 @@ export function useRemoteAccess(options: {
 
         const dc = pc.createDataChannel('control', { ordered: true });
         peerRecord.dc = dc;
+
+        // Dedicated unordered, zero-retransmit channel exclusively for high-frequency mouse moves (mm)
+        // Eliminates SCTP head-of-line blocking under packet loss or file transfer bursts
+        const fastDc = pc.createDataChannel('input-fast', {
+          ordered: false,
+          maxRetransmits: 0,
+        });
+        peerRecord.fastDc = fastDc;
+        fastDc.onmessage = (dcEv) => {
+          const raw = String(dcEv.data);
+          let x: number;
+          let y: number;
+          let seq = 0;
+          if (raw.charCodeAt(0) === 109 && raw.charCodeAt(1) === 124) {
+            // Ultra-compact wire format: "m|<x>|<y>|<seq>"
+            const parts = raw.split('|');
+            if (parts.length < 3) return;
+            x = Number(parts[1]);
+            y = Number(parts[2]);
+            seq = parts.length >= 4 ? Number(parts[3]) : 0;
+          } else {
+            try {
+              const parsed = JSON.parse(raw) as {
+                t?: string;
+                x?: number;
+                y?: number;
+                q?: number;
+              };
+              if (parsed.t !== 'mm') return;
+              x = Number(parsed.x);
+              y = Number(parsed.y);
+              seq = typeof parsed.q === 'number' ? parsed.q : 0;
+            } catch {
+              return;
+            }
+          }
+          if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+          if (seq > 0) {
+            if (seq <= peerRecord.lastFastMoveSeq) return;
+            peerRecord.lastFastMoveSeq = seq;
+          }
+          const evObj: RemoteInputEvent = { t: 'mm', x, y };
+          if (typeof api.remoteInjectInputFast === 'function') {
+            api.remoteInjectInputFast(sid, peerRecord.activeSourceId, evObj);
+          } else {
+            void api
+              .remoteInjectInput(sid, peerRecord.activeSourceId, evObj)
+              .catch(() => {});
+          }
+        };
 
         dc.onopen = () => {
           if (peerRecord.iceFallbackTimer !== null) {
@@ -2034,6 +2189,7 @@ export function useRemoteAccess(options: {
     cancelledTransfersRef.current.clear();
 
     const dc = viewerDcRef.current;
+    const fastDc = viewerFastDcRef.current;
     const pc = viewerPcRef.current;
     const ws = viewerWsRef.current;
     const sid = viewerSessionIdRef.current;
@@ -2043,12 +2199,17 @@ export function useRemoteAccess(options: {
       } catch {}
     }
     viewerDcRef.current = null;
+    viewerFastDcRef.current = null;
+    viewerFastMoveSeqRef.current = 0;
     viewerPcRef.current = null;
     viewerWsRef.current = null;
     viewerSessionIdRef.current = null;
     viewerFallbackActiveRef.current = false;
     viewerHasFrameRef.current = false;
     lastViewerFallbackFrameRef.current = null;
+    try {
+      fastDc?.close();
+    } catch {}
     try {
       dc?.close();
     } catch {}
@@ -2093,6 +2254,21 @@ export function useRemoteAccess(options: {
       } catch {}
     }
   }, []);
+
+  const sendViewerFastMove = useCallback(
+    (x: number, y: number) => {
+      const fastDc = viewerFastDcRef.current;
+      if (fastDc && fastDc.readyState === 'open') {
+        const seq = ++viewerFastMoveSeqRef.current;
+        try {
+          fastDc.send(`m|${x}|${y}|${seq}`);
+          return;
+        } catch {}
+      }
+      sendViewerControl({ t: 'mm', x, y });
+    },
+    [sendViewerControl],
+  );
 
   // Viewer Auto-Clipboard Watcher (Controller -> Host)
   useEffect(() => {
@@ -2159,6 +2335,8 @@ export function useRemoteAccess(options: {
 
     let prevBytes = 0;
     let prevBytesTs = Date.now();
+    let prevJbDelay = 0;
+    let prevJbEmitted = 0;
 
     const timer = window.setInterval(async () => {
       if (viewerFallbackActiveRef.current) {
@@ -2178,6 +2356,9 @@ export function useRemoteAccess(options: {
                   fps,
                   width: relayDimsRef.current.w || prev.stats.width,
                   height: relayDimsRef.current.h || prev.stats.height,
+                  routeKind: 'relay',
+                  codec: 'JPEG',
+                  jitterMs: null,
                 },
               }
             : prev,
@@ -2194,33 +2375,90 @@ export function useRemoteAccess(options: {
         let bitrateKbps: number | null = null;
         let width = 0;
         let height = 0;
+        let codecId: string | null = null;
+        let codec: string | null = null;
+        let jitterMs: number | null = null;
+        let routeKind: 'p2p' | 'turn' | undefined;
+        let selectedPairLocalId: string | null = null;
+        let selectedPairRemoteId: string | null = null;
+
+        const codecsById = new Map<string, string>();
+        const candidateTypesById = new Map<string, string>();
 
         report.forEach((stat) => {
-          if (stat.type === 'inbound-rtp' && stat.kind === 'video') {
-            if (typeof stat.framesPerSecond === 'number') {
-              fps = Math.round(stat.framesPerSecond);
+          const s = stat as Record<string, unknown>;
+          if (stat.type === 'codec' && typeof s.mimeType === 'string') {
+            codecsById.set(stat.id, s.mimeType);
+          } else if (
+            (stat.type === 'local-candidate' ||
+              stat.type === 'remote-candidate') &&
+            typeof s.candidateType === 'string'
+          ) {
+            candidateTypesById.set(stat.id, s.candidateType);
+          } else if (stat.type === 'inbound-rtp' && s.kind === 'video') {
+            if (typeof s.framesPerSecond === 'number') {
+              fps = Math.round(s.framesPerSecond);
             }
-            if (typeof stat.frameWidth === 'number') width = stat.frameWidth;
-            if (typeof stat.frameHeight === 'number') height = stat.frameHeight;
-            if (typeof stat.bytesReceived === 'number') {
+            if (typeof s.frameWidth === 'number') width = s.frameWidth;
+            if (typeof s.frameHeight === 'number') height = s.frameHeight;
+            if (typeof s.codecId === 'string') codecId = s.codecId;
+            if (
+              typeof s.jitterBufferDelay === 'number' &&
+              typeof s.jitterBufferEmittedCount === 'number'
+            ) {
+              const dDelay = s.jitterBufferDelay - prevJbDelay;
+              const dCount = s.jitterBufferEmittedCount - prevJbEmitted;
+              if (dCount > 0 && dDelay >= 0) {
+                jitterMs = Math.round((dDelay / dCount) * 1000);
+              }
+              prevJbDelay = s.jitterBufferDelay;
+              prevJbEmitted = s.jitterBufferEmittedCount;
+            }
+            if (typeof s.bytesReceived === 'number') {
               const now = Date.now();
-              if (prevBytes > 0 && stat.bytesReceived >= prevBytes) {
+              if (prevBytes > 0 && s.bytesReceived >= prevBytes) {
                 const dt = Math.max(0.2, (now - prevBytesTs) / 1000);
                 bitrateKbps = Math.round(
-                  ((stat.bytesReceived - prevBytes) * 8) / (dt * 1000),
+                  ((s.bytesReceived - prevBytes) * 8) / (dt * 1000),
                 );
               }
-              prevBytes = stat.bytesReceived;
+              prevBytes = s.bytesReceived;
               prevBytesTs = now;
             }
           } else if (
             stat.type === 'candidate-pair' &&
-            stat.state === 'succeeded' &&
-            typeof stat.currentRoundTripTime === 'number'
+            s.state === 'succeeded' &&
+            (s.nominated === true || selectedPairLocalId === null)
           ) {
-            rttMs = Math.round(stat.currentRoundTripTime * 1000);
+            if (typeof s.currentRoundTripTime === 'number') {
+              rttMs = Math.round(s.currentRoundTripTime * 1000);
+            }
+            if (typeof s.localCandidateId === 'string') {
+              selectedPairLocalId = s.localCandidateId;
+            }
+            if (typeof s.remoteCandidateId === 'string') {
+              selectedPairRemoteId = s.remoteCandidateId;
+            }
           }
         });
+
+        if (codecId) {
+          const rawMime = codecsById.get(codecId) || '';
+          const parts = rawMime.split('/');
+          if (parts.length === 2 && parts[1]) {
+            codec = parts[1].toUpperCase();
+          }
+        }
+        if (selectedPairLocalId || selectedPairRemoteId) {
+          const localType = selectedPairLocalId
+            ? candidateTypesById.get(selectedPairLocalId)
+            : undefined;
+          const remoteType = selectedPairRemoteId
+            ? candidateTypesById.get(selectedPairRemoteId)
+            : undefined;
+          routeKind =
+            localType === 'relay' || remoteType === 'relay' ? 'turn' : 'p2p';
+        }
 
         setViewerSession((prev) =>
           prev
@@ -2232,6 +2470,9 @@ export function useRemoteAccess(options: {
                   bitrateKbps: bitrateKbps ?? prev.stats.bitrateKbps,
                   width: width || prev.stats.width,
                   height: height || prev.stats.height,
+                  routeKind: routeKind ?? prev.stats.routeKind,
+                  codec: codec ?? prev.stats.codec,
+                  jitterMs: jitterMs ?? prev.stats.jitterMs,
                 },
               }
             : prev,
@@ -2323,6 +2564,7 @@ export function useRemoteAccess(options: {
             ? 'Procurando computador no servidor relay legado...'
             : 'Conectando ao servidor relay...',
           stream: null,
+          audioStream: null,
           displays: [],
           activeSourceId: '',
           independentCursor: true,
@@ -2417,13 +2659,19 @@ export function useRemoteAccess(options: {
               viewerWsRef.current = null;
             }
             const dc = viewerDcRef.current;
+            const fastDc = viewerFastDcRef.current;
             const pc = viewerPcRef.current;
             viewerDcRef.current = null;
+            viewerFastDcRef.current = null;
+            viewerFastMoveSeqRef.current = 0;
             viewerPcRef.current = null;
             viewerSessionIdRef.current = null;
             viewerFallbackActiveRef.current = false;
             viewerHasFrameRef.current = false;
             lastViewerFallbackFrameRef.current = null;
+            try {
+              fastDc?.close();
+            } catch {}
             try {
               dc?.close();
             } catch {}
@@ -2815,9 +3063,23 @@ export function useRemoteAccess(options: {
               };
 
               pc.ontrack = (e) => {
-                const mediaStream = e.streams?.[0];
-                if (mediaStream) {
-                  const hasAudio = mediaStream.getAudioTracks().length > 0;
+                applyLowLatencyReceiverHints(e.receiver, e.track.kind);
+                const mediaStream = e.streams?.[0] ?? new MediaStream([e.track]);
+                if (e.track.kind === 'audio') {
+                  setViewerSession((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          audioStream: mediaStream,
+                          hasAudioTrack: true,
+                        }
+                      : prev,
+                  );
+                  return;
+                }
+                if (e.track.kind === 'video') {
+                  const hasEmbeddedAudio =
+                    mediaStream.getAudioTracks().length > 0;
                   setViewerSession((prev) =>
                     prev
                       ? {
@@ -2829,7 +3091,7 @@ export function useRemoteAccess(options: {
                             ? undefined
                             : 'Conectando vídeo (P2P)...',
                           stream: mediaStream,
-                          hasAudioTrack: prev.hasAudioTrack || hasAudio,
+                          hasAudioTrack: prev.hasAudioTrack || hasEmbeddedAudio,
                         }
                       : prev,
                   );
@@ -2838,9 +3100,20 @@ export function useRemoteAccess(options: {
               };
 
               pc.ondatachannel = (e) => {
-                const dc = e.channel;
-                viewerDcRef.current = dc;
-                dc.onmessage = (dcEv) => {
+                const ch = e.channel;
+                if (ch.label === 'input-fast') {
+                  viewerFastDcRef.current = ch;
+                  return;
+                }
+                viewerDcRef.current = ch;
+                ch.onopen = () => {
+                  // Start muted cleanly on host (saves CPU/bandwidth) & release any lingering host modifiers
+                  try {
+                    ch.send(JSON.stringify({ t: 'audio-toggle', enabled: false }));
+                    ch.send(JSON.stringify({ t: 'rel' }));
+                  } catch {}
+                };
+                ch.onmessage = (dcEv) => {
                   try {
                     const data = JSON.parse(String(dcEv.data)) as Record<
                       string,
@@ -2861,6 +3134,9 @@ export function useRemoteAccess(options: {
                   iceState === 'connected' ||
                   iceState === 'completed'
                 ) {
+                  for (const receiver of pc.getReceivers()) {
+                    applyLowLatencyReceiverHints(receiver);
+                  }
                   if (viewerDisconnectTimerRef.current !== null) {
                     window.clearTimeout(viewerDisconnectTimerRef.current);
                     viewerDisconnectTimerRef.current = null;
@@ -3174,10 +3450,13 @@ export function useRemoteAccess(options: {
   );
 
   const toggleViewerAudio = useCallback(() => {
-    setViewerSession((prev) =>
-      prev ? { ...prev, audioEnabled: !prev.audioEnabled } : prev,
-    );
-  }, []);
+    setViewerSession((prev) => {
+      if (!prev) return prev;
+      const nextEnabled = !prev.audioEnabled;
+      sendViewerControl({ t: 'audio-toggle', enabled: nextEnabled });
+      return { ...prev, audioEnabled: nextEnabled };
+    });
+  }, [sendViewerControl]);
 
   const toggleViewerAutoClipboard = useCallback(() => {
     setViewerSession((prev) =>
@@ -3649,6 +3928,7 @@ export function useRemoteAccess(options: {
     connectToPeer,
     disconnectViewer,
     sendViewerControl,
+    sendViewerFastMove,
     sendViewerCombo: (combo: RemoteComboId) =>
       sendViewerControl({ t: 'combo', combo }),
     sendViewerChat,

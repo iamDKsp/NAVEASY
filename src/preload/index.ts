@@ -236,6 +236,13 @@ const api: NavEasyApi = {
       sourceId,
       event,
     }),
+  remoteInjectInputFast: (sessionId, sourceId, event) => {
+    ipcRenderer.send(IPC_CHANNELS.REMOTE_INJECT_INPUT_FAST, {
+      sessionId,
+      sourceId,
+      event,
+    });
+  },
   remoteWriteClipboard: (sessionId, text) =>
     ipcRenderer.invoke(IPC_CHANNELS.REMOTE_CLIPBOARD_WRITE, {
       sessionId,

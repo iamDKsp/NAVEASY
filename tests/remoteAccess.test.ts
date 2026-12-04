@@ -17,6 +17,7 @@ import {
   parseRemoteWebLink,
   relayHttpToWsBase,
   resolveRemoteStreamProfile,
+  sortVideoCodecsForLowLatency,
   tuneVideoSdpForProfile,
 } from '../src/shared/remoteConfig';
 import { LocalLanRelayServer } from '../src/main/localRelay';
@@ -996,5 +997,76 @@ describe('NavEasy Remote — Auth, Input Mapping & Signaling Relay', () => {
     expect(svg.viewBoxSize).toBe(qr!.size + 8);
     expect(svg.pathD.startsWith('M')).toBe(true);
     expect(svg.pathD.length).toBeGreaterThan(500);
+  });
+
+  it('prioritizes GPU-friendly H.264 Constrained Baseline for low latency, 60fps desktop profiles, and validates fast/modifier-safe inputs', () => {
+    const sorted = sortVideoCodecsForLowLatency([
+      { mimeType: 'video/VP9', sdpFmtpLine: 'profile-id=0' },
+      { mimeType: 'video/rtx', sdpFmtpLine: 'apt=98' },
+      { mimeType: 'video/VP8' },
+      {
+        mimeType: 'video/H264',
+        sdpFmtpLine: 'level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42001f',
+      },
+      {
+        mimeType: 'video/H264',
+        sdpFmtpLine: 'level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f',
+      },
+      { mimeType: 'video/AV1' },
+    ]);
+    expect(sorted[0].mimeType).toBe('video/H264');
+    expect(sorted[0].sdpFmtpLine).toContain('42e01f');
+    expect(sorted[1].mimeType).toBe('video/H264');
+    expect(sorted[2].mimeType).toBe('video/VP8');
+    expect(sorted.some((c) => c.mimeType === 'video/rtx')).toBe(true);
+
+    const desktopAuto = resolveRemoteStreamProfile('auto', 'desktop');
+    expect(desktopAuto.maxFramerate).toBe(60);
+    expect(desktopAuto.degradationPreference).toBe('maintain-framerate');
+
+    expect(
+      validateRemoteInputPayload({
+        sessionId: 'rs-fast-1',
+        sourceId: 'screen:0:0',
+        event: { t: 'mm', x: 0.25, y: 0.75, q: 12 },
+      }),
+    ).toEqual({
+      ok: true,
+      value: {
+        sessionId: 'rs-fast-1',
+        sourceId: 'screen:0:0',
+        event: { t: 'mm', x: 0.25, y: 0.75, q: 12 },
+      },
+    });
+
+    expect(
+      validateRemoteInputPayload({
+        sessionId: 'rs-fast-1',
+        sourceId: 'screen:0:0',
+        event: { t: 'kd', code: 'Digit1', key: '1', mods: 0 },
+      }),
+    ).toEqual({
+      ok: true,
+      value: {
+        sessionId: 'rs-fast-1',
+        sourceId: 'screen:0:0',
+        event: { t: 'kd', code: 'Digit1', key: '1', mods: 0 },
+      },
+    });
+
+    expect(
+      validateRemoteInputPayload({
+        sessionId: 'rs-fast-1',
+        sourceId: 'screen:0:0',
+        event: { t: 'rel' },
+      }),
+    ).toEqual({
+      ok: true,
+      value: {
+        sessionId: 'rs-fast-1',
+        sourceId: 'screen:0:0',
+        event: { t: 'rel' },
+      },
+    });
   });
 });

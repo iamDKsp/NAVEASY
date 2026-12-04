@@ -61,10 +61,22 @@ import { RemoteFileTransferDrawer } from './RemoteFileTransferDrawer';
 
 const WB_COLORS = ['#ef4444', '#3b82f6', '#22c55e', '#f59e0b', '#ffffff'];
 
+const MODIFIER_KEY_CODES = new Set([
+  'ShiftLeft',
+  'ShiftRight',
+  'ControlLeft',
+  'ControlRight',
+  'AltLeft',
+  'AltRight',
+  'MetaLeft',
+  'MetaRight',
+]);
+
 export interface RemoteViewerOverlayProps {
   session: RemoteViewerSession;
   onDisconnect: () => void;
   onSendControl: (payload: Record<string, unknown>) => void;
+  onSendFastMove?: (x: number, y: number) => void;
   onSendCombo: (combo: RemoteComboId) => void;
   onSendChat: (text: string) => void;
   onMarkChatRead: () => void;
@@ -97,6 +109,7 @@ export const RemoteViewerOverlay: React.FC<RemoteViewerOverlayProps> = ({
   session,
   onDisconnect,
   onSendControl,
+  onSendFastMove,
   onSendCombo,
   onSendChat,
   onMarkChatRead,
@@ -122,10 +135,14 @@ export const RemoteViewerOverlay: React.FC<RemoteViewerOverlayProps> = ({
   const containerRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
+  const audioRef = useRef<HTMLAudioElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const wbCanvasRef = useRef<HTMLCanvasElement>(null);
   const canvasDecodingRef = useRef(false);
   const lastMoveRef = useRef(0);
+  const pendingMoveRef = useRef<{ x: number; y: number } | null>(null);
+  const moveRafRef = useRef<number | null>(null);
+  const pressedKeysRef = useRef<Set<string>>(new Set());
 
   // Drawers & Popovers
   const [toolbarCollapsed, setToolbarCollapsed] = useState(false);
@@ -207,18 +224,65 @@ export const RemoteViewerOverlay: React.FC<RemoteViewerOverlayProps> = ({
     }
   }, [chatOpen, session.unreadChatCount, onMarkChatRead]);
 
-  // Attach WebRTC MediaStream & sync audio mute
+  // Attach WebRTC MediaStream (video decoupled from audio for zero A/V sync delay)
   useEffect(() => {
     const v = videoRef.current;
     if (v && session.stream) {
       if (v.srcObject !== session.stream) {
         v.srcObject = session.stream;
       }
-      v.muted = !session.audioEnabled;
+      // Keep <video> muted whenever separate audioStream is active; only unmute <video> for legacy combined streams
+      v.muted = session.audioStream ? true : !session.audioEnabled;
       void v.play().catch(() => {});
       stageRef.current?.focus();
     }
-  }, [session.stream, session.audioEnabled, isRelayTransport]);
+  }, [session.stream, session.audioStream, session.audioEnabled, isRelayTransport]);
+
+  // Attach separate audio-only MediaStream cleanly
+  useEffect(() => {
+    const a = audioRef.current;
+    if (!a) return;
+    if (session.audioStream) {
+      if (a.srcObject !== session.audioStream) {
+        a.srcObject = session.audioStream;
+      }
+      a.muted = !session.audioEnabled;
+      if (session.audioEnabled) {
+        void a.play().catch(() => {});
+      }
+    } else {
+      a.srcObject = null;
+    }
+  }, [session.audioStream, session.audioEnabled]);
+
+  // Release all held keys & host modifiers on window blur, tab hide, or unmount (prevents stuck Win/Ctrl/Alt!)
+  const releaseAllRemoteKeys = useCallback(() => {
+    const held = Array.from(pressedKeysRef.current);
+    pressedKeysRef.current.clear();
+    for (const code of held) {
+      onSendControl({ t: 'ku', code });
+    }
+    onSendControl({ t: 'rel' });
+  }, [onSendControl]);
+
+  useEffect(() => {
+    const onBlur = () => releaseAllRemoteKeys();
+    const onVisChange = () => {
+      if (document.hidden) releaseAllRemoteKeys();
+    };
+    window.addEventListener('blur', onBlur);
+    document.addEventListener('visibilitychange', onVisChange);
+    return () => {
+      window.removeEventListener('blur', onBlur);
+      document.removeEventListener('visibilitychange', onVisChange);
+      if (moveRafRef.current !== null) {
+        window.cancelAnimationFrame(moveRafRef.current);
+        moveRafRef.current = null;
+      }
+      pendingMoveRef.current = null;
+      releaseAllRemoteKeys();
+    };
+  }, [releaseAllRemoteKeys]);
 
   // Stop recording cleanly on unmount
   useEffect(() => {
@@ -535,6 +599,17 @@ export const RemoteViewerOverlay: React.FC<RemoteViewerOverlayProps> = ({
     }
   };
 
+  const emitFastMove = useCallback(
+    (x: number, y: number) => {
+      if (onSendFastMove) {
+        onSendFastMove(x, y);
+      } else {
+        onSendControl({ t: 'mm', x, y });
+      }
+    },
+    [onSendControl, onSendFastMove],
+  );
+
   const handleSurfaceMouseDown = (e: React.MouseEvent) => {
     if (actionsMenuOpen) setActionsMenuOpen(false);
     if (displayMenuOpen) setDisplayMenuOpen(false);
@@ -558,6 +633,12 @@ export const RemoteViewerOverlay: React.FC<RemoteViewerOverlayProps> = ({
     stageRef.current?.focus();
     const pt = mapPointer(e.clientX, e.clientY);
     if (pt) {
+      if (moveRafRef.current !== null) {
+        window.cancelAnimationFrame(moveRafRef.current);
+        moveRafRef.current = null;
+      }
+      pendingMoveRef.current = null;
+      lastMoveRef.current = performance.now();
       onSendControl({ t: 'mm', x: pt.x, y: pt.y });
       onSendControl({ t: 'md', b: e.button, x: pt.x, y: pt.y });
     }
@@ -578,11 +659,34 @@ export const RemoteViewerOverlay: React.FC<RemoteViewerOverlayProps> = ({
     }
 
     if (wbOpen) return;
-    const now = performance.now();
-    if (now - lastMoveRef.current < 16) return;
-    lastMoveRef.current = now;
     const pt = mapPointer(e.clientX, e.clientY);
-    if (pt) onSendControl({ t: 'mm', x: pt.x, y: pt.y });
+    if (!pt) return;
+
+    const now = performance.now();
+    const minInterval = isRelayTransport ? 24 : 8;
+    if (now - lastMoveRef.current >= minInterval) {
+      lastMoveRef.current = now;
+      pendingMoveRef.current = null;
+      if (moveRafRef.current !== null) {
+        window.cancelAnimationFrame(moveRafRef.current);
+        moveRafRef.current = null;
+      }
+      emitFastMove(pt.x, pt.y);
+      return;
+    }
+
+    // Trailing coalesce so the exact final cursor coordinate is NEVER dropped
+    pendingMoveRef.current = pt;
+    if (moveRafRef.current === null) {
+      moveRafRef.current = window.requestAnimationFrame(() => {
+        moveRafRef.current = null;
+        const latest = pendingMoveRef.current;
+        if (!latest) return;
+        pendingMoveRef.current = null;
+        lastMoveRef.current = performance.now();
+        emitFastMove(latest.x, latest.y);
+      });
+    }
   };
 
   const handleSurfaceMouseUp = (e: React.MouseEvent) => {
@@ -705,10 +809,23 @@ export const RemoteViewerOverlay: React.FC<RemoteViewerOverlayProps> = ({
                 className={`shrink-0 rounded px-1 py-[1px] font-mono text-[9px] font-semibold uppercase ${
                   isRelayTransport
                     ? 'bg-accent-soft text-accent-text'
-                    : 'bg-ok-bg text-ok'
+                    : session.stats.routeKind === 'turn'
+                      ? 'bg-warn-bg text-warn'
+                      : 'bg-ok-bg text-ok'
                 }`}
+                title={
+                  isRelayTransport
+                    ? 'Modo Relay WebSocket (fallback)'
+                    : session.stats.routeKind === 'turn'
+                      ? 'WebRTC via servidor TURN (rede bloqueou P2P direto)'
+                      : 'Conexão direta WebRTC P2P UDP'
+                }
               >
-                {isRelayTransport ? 'Relay' : 'P2P'}
+                {isRelayTransport
+                  ? 'Relay'
+                  : session.stats.routeKind === 'turn'
+                    ? 'TURN'
+                    : 'P2P'}
               </span>
             </span>
 
@@ -716,7 +833,17 @@ export const RemoteViewerOverlay: React.FC<RemoteViewerOverlayProps> = ({
             {session.status === 'connected' && (
               <span
                 className="hidden items-center gap-1.5 rounded-md border border-line bg-canvas px-2 py-1 font-mono text-[10px] text-ink-muted xl:inline-flex"
-                title="Telemetria em tempo real: Latência · FPS · Taxa · Tempo de sessão"
+                title={`Telemetria em tempo real · Rota: ${
+                  isRelayTransport
+                    ? 'Relay WSS'
+                    : session.stats.routeKind === 'turn'
+                      ? 'TURN'
+                      : 'P2P Direto'
+                }${session.stats.codec ? ` · Codec: ${session.stats.codec}` : ''}${
+                  typeof session.stats.jitterMs === 'number'
+                    ? ` · Buffer: ${session.stats.jitterMs}ms`
+                    : ''
+                }`}
               >
                 <Activity className="h-3 w-3 text-ok" />
                 {session.stats.rttMs !== null && (
@@ -724,6 +851,11 @@ export const RemoteViewerOverlay: React.FC<RemoteViewerOverlayProps> = ({
                 )}
                 {session.stats.fps !== null && (
                   <span>· {session.stats.fps}fps</span>
+                )}
+                {session.stats.codec && (
+                  <span className="text-ink-secondary">
+                    · {session.stats.codec}
+                  </span>
                 )}
                 {session.stats.bitrateKbps !== null && (
                   <span>
@@ -1010,6 +1142,18 @@ export const RemoteViewerOverlay: React.FC<RemoteViewerOverlayProps> = ({
                         </button>
                       ))}
                     </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        releaseAllRemoteKeys();
+                        setActionsMenuOpen(false);
+                        stageRef.current?.focus();
+                      }}
+                      className="mt-1.5 w-full rounded-md border border-line bg-canvas px-2 py-1 text-[10px] font-medium text-ink-secondary transition hover:bg-elevated hover:text-ink"
+                      title="Soltar imediatamente Win, Ctrl, Alt e Shift no PC remoto"
+                    >
+                      Soltar teclas presas (Win / Ctrl / Alt)
+                    </button>
                   </div>
 
                   {/* Privacy & Host Lock Controls */}
@@ -1524,7 +1668,41 @@ export const RemoteViewerOverlay: React.FC<RemoteViewerOverlayProps> = ({
               return;
             }
             e.preventDefault();
-            onSendControl({ t: 'kd', code: e.code, key: e.key });
+            if (!e.code || e.code === 'Unidentified') {
+              if (e.key && e.key.length === 1) {
+                onSendControl({ t: 'txt', s: e.key });
+              }
+              return;
+            }
+            if (e.repeat && MODIFIER_KEY_CODES.has(e.code)) {
+              return;
+            }
+            // Reconcile any modifier key that lost its keyup (e.g. after Win key or Alt+Tab focus steal)
+            const held = pressedKeysRef.current;
+            if (!e.metaKey && e.code !== 'MetaLeft' && e.code !== 'MetaRight') {
+              if (held.delete('MetaLeft')) onSendControl({ t: 'ku', code: 'MetaLeft' });
+              if (held.delete('MetaRight')) onSendControl({ t: 'ku', code: 'MetaRight' });
+            }
+            if (!e.ctrlKey && e.code !== 'ControlLeft' && e.code !== 'ControlRight') {
+              if (held.delete('ControlLeft')) onSendControl({ t: 'ku', code: 'ControlLeft' });
+              if (held.delete('ControlRight')) onSendControl({ t: 'ku', code: 'ControlRight' });
+            }
+            if (!e.altKey && e.code !== 'AltLeft' && e.code !== 'AltRight') {
+              if (held.delete('AltLeft')) onSendControl({ t: 'ku', code: 'AltLeft' });
+              if (held.delete('AltRight')) onSendControl({ t: 'ku', code: 'AltRight' });
+            }
+            if (!e.shiftKey && e.code !== 'ShiftLeft' && e.code !== 'ShiftRight') {
+              if (held.delete('ShiftLeft')) onSendControl({ t: 'ku', code: 'ShiftLeft' });
+              if (held.delete('ShiftRight')) onSendControl({ t: 'ku', code: 'ShiftRight' });
+            }
+
+            const mods =
+              (e.shiftKey ? 1 : 0) |
+              (e.ctrlKey ? 2 : 0) |
+              (e.altKey ? 4 : 0) |
+              (e.metaKey ? 8 : 0);
+            held.add(e.code);
+            onSendControl({ t: 'kd', code: e.code, key: e.key, mods });
           }}
           onKeyUp={(e) => {
             if (
@@ -1535,6 +1713,8 @@ export const RemoteViewerOverlay: React.FC<RemoteViewerOverlayProps> = ({
               return;
             }
             e.preventDefault();
+            if (!e.code || e.code === 'Unidentified') return;
+            pressedKeysRef.current.delete(e.code);
             onSendControl({ t: 'ku', code: e.code, key: e.key });
           }}
           onDragOver={(e) => {
@@ -1566,7 +1746,7 @@ export const RemoteViewerOverlay: React.FC<RemoteViewerOverlayProps> = ({
             ref={videoRef}
             autoPlay
             playsInline
-            muted={!session.audioEnabled}
+            muted={session.audioStream ? true : !session.audioEnabled}
             style={originalStyle}
             onLoadedMetadata={() => {
               void videoRef.current?.play().catch(() => {});
@@ -1585,6 +1765,14 @@ export const RemoteViewerOverlay: React.FC<RemoteViewerOverlayProps> = ({
                 ? 'block'
                 : 'pointer-events-none absolute inset-0 opacity-0'
             }`}
+          />
+
+          <audio
+            ref={audioRef}
+            autoPlay
+            playsInline
+            muted={!session.audioEnabled}
+            className="hidden"
           />
 
           <canvas

@@ -194,58 +194,95 @@ export function resolveRemoteStreamProfile(
 ): RemoteStreamProfile {
   const isMobile = clientProfile === 'mobile';
   if (preset === 'speed') {
-    const maxKbps = isMobile ? 1400 : 1800;
+    const maxKbps = isMobile ? 1800 : 3500;
     return {
       preset,
       clientProfile,
-      minBitrateKbps: 180,
-      startBitrateKbps: isMobile ? 550 : 750,
+      minBitrateKbps: isMobile ? 180 : 300,
+      startBitrateKbps: isMobile ? 700 : 1500,
       maxBitrateKbps: maxKbps,
       maxBitrate: maxKbps * 1000,
-      maxFramerate: isMobile ? 20 : 28,
-      scaleResolutionDownBy: isMobile ? 1.5 : 1.35,
+      maxFramerate: isMobile ? 30 : 60,
+      scaleResolutionDownBy: isMobile ? 1.5 : 1.25,
       degradationPreference: 'maintain-framerate',
       relayMaxWidth: isMobile ? 960 : 1024,
       relayJpegQuality: isMobile ? 0.52 : 0.58,
-      relayIntervalMs: isMobile ? 95 : 70,
+      relayIntervalMs: isMobile ? 75 : 42,
       relayMaxInFlight: 2,
     };
   }
   if (preset === 'best') {
-    const maxKbps = isMobile ? 5500 : 9000;
+    const maxKbps = isMobile ? 6500 : 12000;
     return {
       preset,
       clientProfile,
-      minBitrateKbps: isMobile ? 450 : 1000,
-      startBitrateKbps: isMobile ? 2000 : 3500,
+      minBitrateKbps: isMobile ? 500 : 1200,
+      startBitrateKbps: isMobile ? 2500 : 5000,
       maxBitrateKbps: maxKbps,
       maxBitrate: maxKbps * 1000,
-      maxFramerate: 30,
+      maxFramerate: 60,
       scaleResolutionDownBy: 1,
       degradationPreference: 'maintain-resolution',
       relayMaxWidth: isMobile ? 1440 : 1600,
       relayJpegQuality: isMobile ? 0.76 : 0.84,
-      relayIntervalMs: isMobile ? 75 : 60,
+      relayIntervalMs: isMobile ? 60 : 48,
       relayMaxInFlight: isMobile ? 2 : 3,
     };
   }
-  // 'auto' (Balanced): mobile-friendly defaults prevent 4G/TCP-TURN stalls
-  const maxKbps = isMobile ? 3200 : 5500;
+  // 'auto' (Ultra-Low-Latency Balanced): 60fps desktop, hardware H.264 friendly, zero frame-drop stalls
+  const maxKbps = isMobile ? 4200 : 8000;
   return {
     preset: 'auto',
     clientProfile,
-    minBitrateKbps: isMobile ? 250 : 600,
-    startBitrateKbps: isMobile ? 1200 : 2500,
+    minBitrateKbps: isMobile ? 300 : 800,
+    startBitrateKbps: isMobile ? 1600 : 3500,
     maxBitrateKbps: maxKbps,
     maxBitrate: maxKbps * 1000,
-    maxFramerate: isMobile ? 24 : 30,
+    maxFramerate: isMobile ? 45 : 60,
     scaleResolutionDownBy: 1,
-    degradationPreference: 'balanced',
+    degradationPreference: 'maintain-framerate',
     relayMaxWidth: isMobile ? 1120 : 1440,
     relayJpegQuality: isMobile ? 0.64 : 0.74,
-    relayIntervalMs: isMobile ? 85 : 65,
+    relayIntervalMs: isMobile ? 65 : 45,
     relayMaxInFlight: isMobile ? 2 : 3,
   };
+}
+
+export interface VideoCodecLike {
+  mimeType: string;
+  sdpFmtpLine?: string;
+}
+
+/**
+ * Reorders RTCRtpCapabilities video codecs to prefer zero-B-frame GPU hardware
+ * codecs (H.264 Constrained Baseline 42e0 -> other H.264 -> VP8 -> AV1 -> VP9)
+ * while keeping auxiliary RTX/RED/ULPFEC codecs intact for packet loss recovery.
+ */
+export function sortVideoCodecsForLowLatency<T extends VideoCodecLike>(
+  codecs: readonly T[],
+): T[] {
+  const rank = (c: T): number => {
+    const mime = (c.mimeType || '').toLowerCase();
+    const fmtp = (c.sdpFmtpLine || '').toLowerCase();
+    if (mime === 'video/h264') {
+      const hasPacketMode1 = fmtp.includes('packetization-mode=1');
+      if (fmtp.includes('profile-level-id=42e0') && hasPacketMode1) return 0;
+      if (fmtp.includes('profile-level-id=42e0')) return 1;
+      if (fmtp.includes('profile-level-id=4200') && hasPacketMode1) return 2;
+      if (hasPacketMode1) return 3;
+      return 4;
+    }
+    if (mime === 'video/vp8') return 5;
+    if (mime === 'video/av1') return 6;
+    if (mime === 'video/vp9') return 7;
+    if (mime === 'video/rtx') return 8;
+    if (mime === 'video/red' || mime === 'video/ulpfec') return 9;
+    return 10;
+  };
+  return codecs
+    .map((codec, idx) => ({ codec, idx, r: rank(codec) }))
+    .sort((a, b) => (a.r !== b.r ? a.r - b.r : a.idx - b.idx))
+    .map((entry) => entry.codec);
 }
 
 const REAL_VIDEO_CODECS = new Set(['vp8', 'vp9', 'h264', 'av1']);

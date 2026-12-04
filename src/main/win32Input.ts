@@ -236,6 +236,9 @@ public static class NavEasyWin32Input {
     [DllImport("user32.dll")]
     private static extern short GetAsyncKeyState(int vKey);
 
+    [DllImport("user32.dll")]
+    private static extern uint MapVirtualKey(uint uCode, uint uMapType);
+
     [DllImport("user32.dll", SetLastError = true)]
     private static extern IntPtr SetWindowsHookEx(int idHook, HookProc lpfn, IntPtr hMod, uint dwThreadId);
 
@@ -262,6 +265,15 @@ public static class NavEasyWin32Input {
     private static int savedHostY = 0;
     private static long savedDownTick = 0;
     private static int activeButtonsMask = 0;
+    private static int trackedModsMask = 0;
+
+    private static int cachedVx = 0;
+    private static int cachedVy = 0;
+    private static int cachedVw = 1920;
+    private static int cachedVh = 1080;
+    private static long lastMetricsTick = 0;
+
+    private static readonly int InputStructSize = Marshal.SizeOf(typeof(INPUT));
 
     private static readonly object hookLock = new object();
     private static volatile bool blockLocalInput = false;
@@ -274,6 +286,112 @@ public static class NavEasyWin32Input {
 
     public static void InitDpi() {
         try { SetProcessDpiAwarenessContext((IntPtr)(-4)); } catch {}
+        RefreshVirtualScreenMetrics(true);
+    }
+
+    private static void RefreshVirtualScreenMetrics(bool force) {
+        long now = Environment.TickCount & 0x7FFFFFFF;
+        if (!force && lastMetricsTick != 0 && Math.Abs(now - lastMetricsTick) < 1000) {
+            return;
+        }
+        cachedVx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        cachedVy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        cachedVw = Math.Max(1, GetSystemMetrics(SM_CXVIRTUALSCREEN));
+        cachedVh = Math.Max(1, GetSystemMetrics(SM_CYVIRTUALSCREEN));
+        lastMetricsTick = now;
+    }
+
+    private static int TrackedBitForVk(ushort vk) {
+        switch (vk) {
+            case 0xA0: return 1 << 0; // LShift
+            case 0xA1: return 1 << 1; // RShift
+            case 0xA2: return 1 << 2; // LCtrl
+            case 0xA3: return 1 << 3; // RCtrl
+            case 0xA4: return 1 << 4; // LAlt
+            case 0xA5: return 1 << 5; // RAlt
+            case 0x5B: return 1 << 6; // LWin
+            case 0x5C: return 1 << 7; // RWin
+            default: return 0;
+        }
+    }
+
+    private static bool IsVkPressedNow(ushort vk) {
+        return (GetAsyncKeyState(vk) & 0x8000) != 0;
+    }
+
+    private static void SendRawVk(ushort vk, bool down, bool ext) {
+        uint flags = 0;
+        if (ext) flags |= KEYEVENTF_EXTENDEDKEY;
+        if (!down) flags |= KEYEVENTF_KEYUP;
+        INPUT[] inp = new INPUT[1];
+        inp[0].type = INPUT_KEYBOARD;
+        inp[0].u.ki.wVk = vk;
+        inp[0].u.ki.wScan = vk == 0xFF ? (ushort)0 : (ushort)MapVirtualKey(vk, 0);
+        inp[0].u.ki.dwFlags = flags;
+        SendInput(1, inp, InputStructSize);
+    }
+
+    private static void SendMenuMaskKey() {
+        // Windows official mask trick: an unassigned VK down+up suppresses Start Menu / Alt menu activation
+        // when releasing a stuck Win or Alt key.
+        SendRawVk(0xFF, true, false);
+        SendRawVk(0xFF, false, false);
+    }
+
+    public static void ReleaseStuckWinKeysSilent() {
+        bool lwin = ((trackedModsMask & (1 << 6)) != 0) || IsVkPressedNow(0x5B);
+        bool rwin = ((trackedModsMask & (1 << 7)) != 0) || IsVkPressedNow(0x5C);
+        if (!lwin && !rwin) return;
+        SendMenuMaskKey();
+        if (lwin) {
+            SendRawVk(0x5B, false, true);
+            trackedModsMask &= ~(1 << 6);
+        }
+        if (rwin) {
+            SendRawVk(0x5C, false, true);
+            trackedModsMask &= ~(1 << 7);
+        }
+    }
+
+    private static void SyncModifiersBeforeKeyDown(int modsBitmask, ushort incomingVk) {
+        if (modsBitmask < 0) return;
+
+        // Bit 8 = Meta (Win): ALWAYS heal stuck Win key (even if it became stuck before session!)
+        if ((modsBitmask & 8) == 0 && incomingVk != 0x5B && incomingVk != 0x5C) {
+            ReleaseStuckWinKeysSilent();
+        }
+        // Bit 2 = Ctrl: release any remotely-tracked Ctrl keys if controller reports Ctrl is not held
+        if ((modsBitmask & 2) == 0 && incomingVk != 0xA2 && incomingVk != 0xA3 && incomingVk != 0x11) {
+            if ((trackedModsMask & (1 << 2)) != 0) {
+                SendRawVk(0xA2, false, false);
+                trackedModsMask &= ~(1 << 2);
+            }
+            if ((trackedModsMask & (1 << 3)) != 0) {
+                SendRawVk(0xA3, false, true);
+                trackedModsMask &= ~(1 << 3);
+            }
+        }
+        // Bit 4 = Alt: release any remotely-tracked Alt keys silently
+        if ((modsBitmask & 4) == 0 && incomingVk != 0xA4 && incomingVk != 0xA5 && incomingVk != 0x12) {
+            bool lalt = (trackedModsMask & (1 << 4)) != 0;
+            bool ralt = (trackedModsMask & (1 << 5)) != 0;
+            if (lalt || ralt) {
+                SendMenuMaskKey();
+                if (lalt) { SendRawVk(0xA4, false, false); trackedModsMask &= ~(1 << 4); }
+                if (ralt) { SendRawVk(0xA5, false, true); trackedModsMask &= ~(1 << 5); }
+            }
+        }
+        // Bit 1 = Shift: release any remotely-tracked Shift keys
+        if ((modsBitmask & 1) == 0 && incomingVk != 0xA0 && incomingVk != 0xA1 && incomingVk != 0x10) {
+            if ((trackedModsMask & (1 << 0)) != 0) {
+                SendRawVk(0xA0, false, false);
+                trackedModsMask &= ~(1 << 0);
+            }
+            if ((trackedModsMask & (1 << 1)) != 0) {
+                SendRawVk(0xA1, false, true);
+                trackedModsMask &= ~(1 << 1);
+            }
+        }
     }
 
     private static IntPtr KbHookCallback(int nCode, IntPtr wParam, IntPtr lParam) {
@@ -347,11 +465,26 @@ public static class NavEasyWin32Input {
     }
 
     public static void ReleaseModifiers() {
-        ushort[] mods = new ushort[] { 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C };
-        foreach (ushort vk in mods) {
-            bool ext = (vk == 0xA1 || vk == 0xA3 || vk == 0xA5 || vk == 0x5B || vk == 0x5C);
-            KeyVk(vk, false, ext);
+        bool needMask =
+            ((trackedModsMask & ((1 << 4) | (1 << 5) | (1 << 6) | (1 << 7))) != 0) ||
+            IsVkPressedNow(0x5B) ||
+            IsVkPressedNow(0x5C) ||
+            IsVkPressedNow(0xA4) ||
+            IsVkPressedNow(0xA5);
+        if (needMask) {
+            SendMenuMaskKey();
         }
+        ushort[] mods = new ushort[] { 0x5B, 0x5C, 0xA4, 0xA5, 0xA2, 0xA3, 0xA0, 0xA1 };
+        foreach (ushort vk in mods) {
+            int bit = TrackedBitForVk(vk);
+            bool wasTracked = (trackedModsMask & bit) != 0;
+            bool isDown = IsVkPressedNow(vk);
+            if (wasTracked || isDown) {
+                bool ext = (vk == 0xA1 || vk == 0xA3 || vk == 0xA5 || vk == 0x5B || vk == 0x5C);
+                SendRawVk(vk, false, ext);
+            }
+        }
+        trackedModsMask = 0;
     }
 
     public static void IndependentDown(int physX, int physY, int button) {
@@ -405,12 +538,9 @@ public static class NavEasyWin32Input {
     }
 
     public static void MoveAbs(int physX, int physY) {
-        int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
-        int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
-        int vw = Math.Max(1, GetSystemMetrics(SM_CXVIRTUALSCREEN));
-        int vh = Math.Max(1, GetSystemMetrics(SM_CYVIRTUALSCREEN));
-        int ax = (int)Math.Round(((double)(physX - vx) * 65535.0) / Math.Max(1, vw - 1));
-        int ay = (int)Math.Round(((double)(physY - vy) * 65535.0) / Math.Max(1, vh - 1));
+        RefreshVirtualScreenMetrics(false);
+        int ax = (int)Math.Round(((double)(physX - cachedVx) * 65535.0) / Math.Max(1, cachedVw - 1));
+        int ay = (int)Math.Round(((double)(physY - cachedVy) * 65535.0) / Math.Max(1, cachedVh - 1));
         if (ax < 0) ax = 0; if (ax > 65535) ax = 65535;
         if (ay < 0) ay = 0; if (ay > 65535) ay = 65535;
         INPUT[] inp = new INPUT[1];
@@ -418,7 +548,7 @@ public static class NavEasyWin32Input {
         inp[0].u.mi.dx = ax;
         inp[0].u.mi.dy = ay;
         inp[0].u.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
-        SendInput(1, inp, Marshal.SizeOf(typeof(INPUT)));
+        SendInput(1, inp, InputStructSize);
     }
 
     public static void MouseBtn(int button, bool down) {
@@ -430,7 +560,7 @@ public static class NavEasyWin32Input {
         INPUT[] inp = new INPUT[1];
         inp[0].type = INPUT_MOUSE;
         inp[0].u.mi.dwFlags = flag;
-        SendInput(1, inp, Marshal.SizeOf(typeof(INPUT)));
+        SendInput(1, inp, InputStructSize);
     }
 
     public static void Wheel(int dx, int dy) {
@@ -439,30 +569,32 @@ public static class NavEasyWin32Input {
             inp[0].type = INPUT_MOUSE;
             inp[0].u.mi.dwFlags = MOUSEEVENTF_WHEEL;
             inp[0].u.mi.mouseData = unchecked((uint)(-dy));
-            SendInput(1, inp, Marshal.SizeOf(typeof(INPUT)));
+            SendInput(1, inp, InputStructSize);
         }
         if (dx != 0) {
             INPUT[] inp = new INPUT[1];
             inp[0].type = INPUT_MOUSE;
             inp[0].u.mi.dwFlags = MOUSEEVENTF_HWHEEL;
             inp[0].u.mi.mouseData = unchecked((uint)(dx));
-            SendInput(1, inp, Marshal.SizeOf(typeof(INPUT)));
+            SendInput(1, inp, InputStructSize);
         }
     }
 
-    public static void KeyVk(ushort vk, bool down, bool ext) {
-        uint flags = 0;
-        if (ext) flags |= KEYEVENTF_EXTENDEDKEY;
-        if (!down) flags |= KEYEVENTF_KEYUP;
-        INPUT[] inp = new INPUT[1];
-        inp[0].type = INPUT_KEYBOARD;
-        inp[0].u.ki.wVk = vk;
-        inp[0].u.ki.dwFlags = flags;
-        SendInput(1, inp, Marshal.SizeOf(typeof(INPUT)));
+    public static void KeyVk(ushort vk, bool down, bool ext, int modsBitmask) {
+        if (down) {
+            SyncModifiersBeforeKeyDown(modsBitmask, vk);
+        }
+        int bit = TrackedBitForVk(vk);
+        if (bit != 0) {
+            if (down) trackedModsMask |= bit;
+            else trackedModsMask &= ~bit;
+        }
+        SendRawVk(vk, down, ext);
     }
 
     public static void TypeUnicode(string text) {
         if (string.IsNullOrEmpty(text)) return;
+        ReleaseStuckWinKeysSilent();
         foreach (char ch in text) {
             INPUT[] inp = new INPUT[2];
             inp[0].type = INPUT_KEYBOARD;
@@ -471,42 +603,63 @@ public static class NavEasyWin32Input {
             inp[1].type = INPUT_KEYBOARD;
             inp[1].u.ki.wScan = (ushort)ch;
             inp[1].u.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
-            SendInput(2, inp, Marshal.SizeOf(typeof(INPUT)));
+            SendInput(2, inp, InputStructSize);
         }
+    }
+
+    public static void RunLoop() {
+        try { Thread.CurrentThread.Priority = ThreadPriority.AboveNormal; } catch {}
+        InitDpi();
+        ReleaseStuckWinKeysSilent();
+        Console.OutputEncoding = System.Text.Encoding.UTF8;
+        Console.InputEncoding = System.Text.Encoding.UTF8;
+        Console.Out.WriteLine("READY");
+        Console.Out.Flush();
+
+        string line;
+        while ((line = Console.In.ReadLine()) != null) {
+            if (line.Length == 0) continue;
+            string[] parts = line.Split(new char[] { '|' }, 6);
+            string cmd = parts[0];
+            try {
+                if (cmd == "M" && parts.Length >= 3) {
+                    MoveAbs(int.Parse(parts[1]), int.Parse(parts[2]));
+                } else if (cmd == "D" && parts.Length >= 2) {
+                    MouseBtn(int.Parse(parts[1]), true);
+                } else if (cmd == "U" && parts.Length >= 2) {
+                    MouseBtn(int.Parse(parts[1]), false);
+                } else if (cmd == "ID" && parts.Length >= 4) {
+                    IndependentDown(int.Parse(parts[1]), int.Parse(parts[2]), int.Parse(parts[3]));
+                } else if (cmd == "IU" && parts.Length >= 4) {
+                    IndependentUp(int.Parse(parts[1]), int.Parse(parts[2]), int.Parse(parts[3]));
+                } else if (cmd == "IW" && parts.Length >= 5) {
+                    IndependentWheel(int.Parse(parts[1]), int.Parse(parts[2]), int.Parse(parts[3]), int.Parse(parts[4]));
+                } else if (cmd == "W" && parts.Length >= 3) {
+                    Wheel(int.Parse(parts[1]), int.Parse(parts[2]));
+                } else if (cmd == "KD" && parts.Length >= 3) {
+                    int mods = parts.Length >= 4 ? int.Parse(parts[3]) : -1;
+                    KeyVk(ushort.Parse(parts[1]), true, parts[2] == "1", mods);
+                } else if (cmd == "KU" && parts.Length >= 3) {
+                    KeyVk(ushort.Parse(parts[1]), false, parts[2] == "1", -1);
+                } else if (cmd == "LOCK") {
+                    DoLockWorkStation();
+                } else if (cmd == "REL") {
+                    ReleaseModifiers();
+                } else if (cmd == "BLK" && parts.Length >= 2) {
+                    SetBlockLocalInput(parts[1] == "1");
+                } else if (cmd == "T" && parts.Length >= 2) {
+                    byte[] bytes = Convert.FromBase64String(parts[1]);
+                    string txt = System.Text.Encoding.UTF8.GetString(bytes);
+                    TypeUnicode(txt);
+                }
+            } catch {}
+        }
+        SetBlockLocalInput(false);
+        ReleaseModifiers();
     }
 }
 "@
-[NavEasyWin32Input]::InitDpi()
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-[Console]::InputEncoding = [System.Text.Encoding]::UTF8
-[Console]::Out.WriteLine("READY")
-[Console]::Out.Flush()
-
-while (($line = [Console]::In.ReadLine()) -ne $null) {
-    if ([string]::IsNullOrWhiteSpace($line)) { continue }
-    $parts = $line.Split('|', 6)
-    $cmd = $parts[0]
-    switch ($cmd) {
-        "M" { [NavEasyWin32Input]::MoveAbs([int]$parts[1], [int]$parts[2]) }
-        "D" { [NavEasyWin32Input]::MouseBtn([int]$parts[1], $true) }
-        "U" { [NavEasyWin32Input]::MouseBtn([int]$parts[1], $false) }
-        "ID" { [NavEasyWin32Input]::IndependentDown([int]$parts[1], [int]$parts[2], [int]$parts[3]) }
-        "IU" { [NavEasyWin32Input]::IndependentUp([int]$parts[1], [int]$parts[2], [int]$parts[3]) }
-        "IW" { [NavEasyWin32Input]::IndependentWheel([int]$parts[1], [int]$parts[2], [int]$parts[3], [int]$parts[4]) }
-        "W" { [NavEasyWin32Input]::Wheel([int]$parts[1], [int]$parts[2]) }
-        "KD" { [NavEasyWin32Input]::KeyVk([uint16]$parts[1], $true, ($parts[2] -eq "1")) }
-        "KU" { [NavEasyWin32Input]::KeyVk([uint16]$parts[1], $false, ($parts[2] -eq "1")) }
-        "LOCK" { [NavEasyWin32Input]::DoLockWorkStation() }
-        "REL" { [NavEasyWin32Input]::ReleaseModifiers() }
-        "BLK" { [NavEasyWin32Input]::SetBlockLocalInput($parts[1] -eq "1") }
-        "T" {
-            $bytes = [System.Convert]::FromBase64String($parts[1])
-            $txt = [System.Text.Encoding]::UTF8.GetString($bytes)
-            [NavEasyWin32Input]::TypeUnicode($txt)
-        }
-    }
-}
-[NavEasyWin32Input]::SetBlockLocalInput($false)
+[NavEasyWin32Input]::RunLoop()
 `;
 
 export interface Win32InjectOptions {
@@ -803,6 +956,11 @@ export class Win32InputController {
     }
 
     switch (event.t) {
+      case 'rel': {
+        this.writeRaw('REL');
+        return true;
+      }
+
       case 'kd':
       case 'ku': {
         const mapped = codeToVirtualKey(event.code);
@@ -819,7 +977,13 @@ export class Win32InputController {
           return false;
         }
         const cmd = event.t === 'kd' ? 'KD' : 'KU';
-        this.writeRaw(`${cmd}|${mapped.vk}|${mapped.extended ? '1' : '0'}`);
+        if (event.t === 'kd' && typeof event.mods === 'number') {
+          this.writeRaw(
+            `${cmd}|${mapped.vk}|${mapped.extended ? '1' : '0'}|${event.mods}`,
+          );
+        } else {
+          this.writeRaw(`${cmd}|${mapped.vk}|${mapped.extended ? '1' : '0'}`);
+        }
         return true;
       }
 

@@ -192,6 +192,7 @@ export const IPC_CHANNELS = {
   REMOTE_SET_SESSION_FLAGS: 'naveasy:remote:set-session-flags',
   REMOTE_END_SESSION: 'naveasy:remote:end-session',
   REMOTE_INJECT_INPUT: 'naveasy:remote:inject-input',
+  REMOTE_INJECT_INPUT_FAST: 'naveasy:remote:inject-input-fast',
   REMOTE_CLIPBOARD_WRITE: 'naveasy:remote:clipboard-write',
   REMOTE_CLIPBOARD_READ: 'naveasy:remote:clipboard-read',
   REMOTE_LOCAL_CLIPBOARD_READ: 'naveasy:remote:local-clipboard-read',
@@ -2090,7 +2091,12 @@ export function validateRemoteInputPayload(
         value: {
           sessionId: sidRes.value,
           sourceId: raw.sourceId,
-          event: { t: 'mm', x: ev.x, y: ev.y },
+          event: {
+            t: 'mm',
+            x: ev.x,
+            y: ev.y,
+            ...(isFiniteNumber(ev.q) && ev.q >= 0 ? { q: Math.trunc(ev.q) } : {}),
+          },
         },
       };
 
@@ -2136,13 +2142,25 @@ export function validateRemoteInputPayload(
         value: {
           sessionId: sidRes.value,
           sourceId: raw.sourceId,
-          event: {
-            t: ev.t,
-            code: ev.code,
-            ...(typeof ev.key === 'string' && ev.key.length <= 16
-              ? { key: ev.key }
-              : {}),
-          },
+          event:
+            ev.t === 'kd'
+              ? {
+                  t: 'kd',
+                  code: ev.code,
+                  ...(typeof ev.key === 'string' && ev.key.length <= 16
+                    ? { key: ev.key }
+                    : {}),
+                  ...(isFiniteNumber(ev.mods) && ev.mods >= 0 && ev.mods <= 15
+                    ? { mods: Math.trunc(ev.mods) }
+                    : {}),
+                }
+              : {
+                  t: 'ku',
+                  code: ev.code,
+                  ...(typeof ev.key === 'string' && ev.key.length <= 16
+                    ? { key: ev.key }
+                    : {}),
+                },
         },
       };
 
@@ -2169,6 +2187,16 @@ export function validateRemoteInputPayload(
           sessionId: sidRes.value,
           sourceId: raw.sourceId,
           event: { t: 'combo', combo: ev.combo as RemoteComboId },
+        },
+      };
+
+    case 'rel':
+      return {
+        ok: true,
+        value: {
+          sessionId: sidRes.value,
+          sourceId: raw.sourceId,
+          event: { t: 'rel' },
         },
       };
 
@@ -2378,6 +2406,11 @@ export interface NavEasyApi {
     sourceId: string,
     event: RemoteInputEvent,
   ): Promise<{ ok: boolean }>;
+  remoteInjectInputFast?(
+    sessionId: string,
+    sourceId: string,
+    event: RemoteInputEvent,
+  ): void;
   remoteWriteClipboard(sessionId: string, text: string): Promise<{ ok: boolean }>;
   remoteReadClipboard(sessionId: string): Promise<{ ok: boolean; text?: string }>;
   remoteLocalClipboardRead(): Promise<{ ok: boolean; text: string }>;

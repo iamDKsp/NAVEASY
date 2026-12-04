@@ -1129,17 +1129,21 @@ export interface RemoteViewerStats {
   bitrateKbps: number | null;
   width: number;
   height: number;
+  routeKind?: 'p2p' | 'turn' | 'relay';
+  codec?: string | null;
+  jitterMs?: number | null;
 }
 
 export type RemoteInputEvent =
-  | { t: 'mm'; x: number; y: number }
+  | { t: 'mm'; x: number; y: number; q?: number }
   | { t: 'md'; b: 0 | 1 | 2; x?: number; y?: number }
   | { t: 'mu'; b: 0 | 1 | 2; x?: number; y?: number }
   | { t: 'wh'; dx: number; dy: number }
-  | { t: 'kd'; code: string; key?: string }
+  | { t: 'kd'; code: string; key?: string; mods?: number }
   | { t: 'ku'; code: string; key?: string }
   | { t: 'txt'; s: string }
-  | { t: 'combo'; combo: RemoteComboId };
+  | { t: 'combo'; combo: RemoteComboId }
+  | { t: 'rel' };
 
 export type AppUpdateStatus =
   | 'idle'

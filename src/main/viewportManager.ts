@@ -112,7 +112,11 @@ function withTimeout<T>(
 
 export function matchShortcutInput(input: Input): ShortcutAction | null {
   if (input.type !== 'keyDown') return null;
-  const mod = Boolean(input.control || input.meta);
+  // On Windows, `input.meta` is the Windows OS key (Win+R, Win+1..9, Win+L, Win+T) — never hijack it as browser Cmd!
+  const mod =
+    process.platform === 'darwin'
+      ? Boolean(input.control || input.meta)
+      : Boolean(input.control);
   const key = (input.key || '').toLowerCase();
 
   // Tab shortcuts
@@ -1991,6 +1995,10 @@ export class ViewportManager {
   setViewsSuspended(suspended: boolean): boolean {
     this.viewsSuspended = Boolean(suspended);
     this.syncAllViewsVisibility();
+    return this.viewsSuspended;
+  }
+
+  isViewsSuspended(): boolean {
     return this.viewsSuspended;
   }
 

@@ -1428,6 +1428,7 @@ export const App: React.FC = () => {
             session={remote.viewerSession}
             onDisconnect={() => remote.disconnectViewer()}
             onSendControl={remote.sendViewerControl}
+            onSendFastMove={remote.sendViewerFastMove}
             onSendCombo={remote.sendViewerCombo}
             onSendChat={remote.sendViewerChat}
             onMarkChatRead={remote.markViewerChatRead}

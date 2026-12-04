@@ -17,8 +17,8 @@ export const PARALLEL_WEBAPP_PREFIX = 'parallel:webapp:';
 
 const VIRTUAL_WIDTH = 1280;
 const VIRTUAL_HEIGHT = 720;
-const MIN_FRAME_INTERVAL_MS = 45; // ~22 FPS
-const HEARTBEAT_MS = 450;
+const MIN_FRAME_INTERVAL_MS = 30; // ~33 FPS
+const HEARTBEAT_MS = 380;
 
 export function isParallelSourceId(sourceId: string): boolean {
   return (
@@ -218,7 +218,7 @@ export class RemoteParallelSurfaceManager {
     });
 
     win.webContents.setUserAgent(nativeUa);
-    win.webContents.setFrameRate(24);
+    win.webContents.setFrameRate(30);
     win.webContents.on('will-attach-webview', (e) => e.preventDefault());
     win.webContents.on('will-navigate', (e, targetUrl) => {
       if (!isAllowedNavigationUrl(targetUrl)) {
@@ -651,8 +651,22 @@ export class RemoteParallelSurfaceManager {
           return true;
         }
 
+        case 'rel': {
+          st.modifiers = 0;
+          return true;
+        }
+
         case 'kd':
         case 'ku': {
+          if (event.t === 'kd' && typeof event.mods === 'number') {
+            // Keep CDP modifier bitmask in sync with live controller flags
+            // event.mods: 1=Shift, 2=Ctrl, 4=Alt, 8=Meta -> CDP: 1=Alt, 2=Ctrl, 4=Meta, 8=Shift
+            st.modifiers =
+              ((event.mods & 4) ? 1 : 0) |
+              ((event.mods & 2) ? 2 : 0) |
+              ((event.mods & 8) ? 4 : 0) |
+              ((event.mods & 1) ? 8 : 0);
+          }
           const modBit = modifierBitForCode(event.code);
           if (modBit) {
             if (event.t === 'kd') st.modifiers |= modBit;

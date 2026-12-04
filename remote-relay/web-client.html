@@ -1442,6 +1442,7 @@
       <div id="stage" class="stage" tabindex="0">
         <div id="media-layer" class="media-layer">
           <video id="remote-video" autoplay playsinline muted></video>
+          <audio id="remote-audio" autoplay playsinline muted style="display: none;"></audio>
           <canvas id="remote-canvas"></canvas>
         </div>
 
@@ -1713,6 +1714,7 @@
         const stageEl = document.getElementById('stage');
         const mediaLayer = document.getElementById('media-layer');
         const videoEl = document.getElementById('remote-video');
+        const audioEl = document.getElementById('remote-audio');
         const canvasEl = document.getElementById('remote-canvas');
         const canvasCtx = canvasEl.getContext('2d');
         const virtualCursorEl = document.getElementById('virtual-cursor');
@@ -1761,6 +1763,10 @@
         let ws = null;
         let pc = null;
         let dc = null;
+        let fastDc = null;
+        let fastMoveSeq = 0;
+        let hasSeparateAudio = false;
+        let routeKind = 'p2p'; // 'p2p' | 'turn' | 'relay'
         let activeSessionId = null;
         let currentSourceId = '';
         let independentCursor = true;
@@ -1812,7 +1818,20 @@
         let mobileKeyboardOpen = false;
         let lastTouchAt = 0;
         let lastMoveSentAt = 0;
+        let pendingMove = null;
+        let moveRafId = null;
         const latchedMods = new Set();
+        const heldDesktopKeys = new Set();
+        const MODIFIER_CODES = new Set([
+          'ShiftLeft',
+          'ShiftRight',
+          'ControlLeft',
+          'ControlRight',
+          'AltLeft',
+          'AltRight',
+          'MetaLeft',
+          'MetaRight',
+        ]);
 
         // ===================== TOAST & OVERLAY HELPERS =====================
         function showToast(text, duration = 2000) {
@@ -1853,7 +1872,8 @@
           if (typeof ms === 'number' && Number.isFinite(ms)) {
             const rounded = Math.max(1, Math.round(ms));
             pingTag.textContent = rounded + 'ms';
-            pillLabel.textContent = (transportMode === 'relay' ? 'Relay' : 'HD') + ' · ' + rounded + 'ms ▾';
+            const modeLabel = transportMode === 'relay' ? 'Relay' : routeKind === 'turn' ? 'TURN' : 'P2P';
+            pillLabel.textContent = modeLabel + ' · ' + rounded + 'ms ▾';
           } else {
             pingTag.textContent = '';
             pillLabel.textContent = 'Controles ▾';
@@ -2077,9 +2097,9 @@
             if (fm) existingFmtpPts.add(fm[1]);
           }
 
-          const minKbps = isMobileClient ? 250 : 600;
-          const startKbps = isMobileClient ? 1200 : 2500;
-          const maxKbps = isMobileClient ? 3200 : 5500;
+          const minKbps = isMobileClient ? 300 : 800;
+          const startKbps = isMobileClient ? 1600 : 3500;
+          const maxKbps = isMobileClient ? 4200 : 8000;
           const params =
             'x-google-min-bitrate=' + minKbps +
             ';x-google-start-bitrate=' + startKbps +
@@ -2338,9 +2358,20 @@
             : 'Nenhum texto recebido do PC ainda.';
         }
 
+        function applyLowLatencyReceiverHints(receiver, kind) {
+          if (!receiver) return;
+          const trackKind = kind || (receiver.track ? receiver.track.kind : '');
+          if (trackKind !== 'video') return;
+          try {
+            if ('playoutDelayHint' in receiver) receiver.playoutDelayHint = 0;
+            if ('jitterBufferTarget' in receiver) receiver.jitterBufferTarget = 0;
+          } catch {}
+        }
+
         function setTransportMode(mode) {
           transportMode = mode === 'relay' ? 'relay' : 'webrtc';
           if (transportMode === 'relay') {
+            routeKind = 'relay';
             videoEl.classList.add('behind-canvas');
             canvasEl.style.display = 'block';
             transportTag.textContent = 'Relay';
@@ -2348,8 +2379,8 @@
           } else {
             canvasEl.style.display = 'none';
             videoEl.classList.remove('behind-canvas');
-            transportTag.textContent = 'HD';
-            transportTag.classList.remove('relay');
+            transportTag.textContent = routeKind === 'turn' ? 'TURN' : 'P2P';
+            transportTag.classList.toggle('relay', routeKind === 'turn');
           }
           updatePingUi(lastRttMs);
           applyStageTransform();
@@ -2407,26 +2438,70 @@
           }
         }
 
+        function sendFastMoveNow(nx, ny) {
+          const rx = Number(nx.toFixed(4));
+          const ry = Number(ny.toFixed(4));
+          if (fastDc && fastDc.readyState === 'open') {
+            fastMoveSeq += 1;
+            try {
+              fastDc.send('m|' + rx + '|' + ry + '|' + fastMoveSeq);
+              return;
+            } catch {}
+          }
+          sendControl({ t: 'mm', x: rx, y: ry });
+        }
+
         function sendMoveThrottled(nx, ny, force = false) {
           const now = performance.now();
-          const minGap = transportMode === 'relay' ? 35 : 18;
-          if (!force && now - lastMoveSentAt < minGap) return;
-          lastMoveSentAt = now;
-          sendControl({ t: 'mm', x: Number(nx.toFixed(4)), y: Number(ny.toFixed(4)) });
+          const minGap = transportMode === 'relay' ? 26 : isMobileClient ? 12 : 8;
+          if (force || now - lastMoveSentAt >= minGap) {
+            lastMoveSentAt = now;
+            pendingMove = null;
+            if (moveRafId !== null) {
+              cancelAnimationFrame(moveRafId);
+              moveRafId = null;
+            }
+            sendFastMoveNow(nx, ny);
+            return;
+          }
+          pendingMove = { x: nx, y: ny };
+          if (moveRafId === null) {
+            moveRafId = requestAnimationFrame(() => {
+              moveRafId = null;
+              const latest = pendingMove;
+              if (!latest) return;
+              pendingMove = null;
+              lastMoveSentAt = performance.now();
+              sendFastMoveNow(latest.x, latest.y);
+            });
+          }
+        }
+
+        function clearLatchedModsUi() {
+          latchedMods.clear();
+          document.querySelectorAll('[data-sticky-mod]').forEach((b) => b.classList.remove('latched'));
         }
 
         function releaseAllHeldInputs() {
+          if (moveRafId !== null) {
+            cancelAnimationFrame(moveRafId);
+            moveRafId = null;
+          }
+          pendingMove = null;
           if (dragLockActive || tapDragActive || directDragging) {
             dragLockActive = false;
             tapDragActive = false;
             directDragging = false;
             sendControl({ t: 'mu', b: 0, x: cursorX, y: cursorY });
           }
-          for (const code of Array.from(latchedMods)) {
-            sendControl({ t: 'ku', code });
+          if (heldDesktopKeys.size > 0) {
+            for (const code of Array.from(heldDesktopKeys)) {
+              sendControl({ t: 'ku', code });
+            }
+            heldDesktopKeys.clear();
           }
-          latchedMods.clear();
-          document.querySelectorAll('[data-sticky-mod]').forEach((b) => b.classList.remove('latched'));
+          clearLatchedModsUi();
+          sendControl({ t: 'rel' });
           syncTouchModeUi();
         }
 
@@ -2548,12 +2623,19 @@
           if (disconnectGraceTimer) { clearTimeout(disconnectGraceTimer); disconnectGraceTimer = null; }
           if (wsPingTimer) { clearInterval(wsPingTimer); wsPingTimer = null; }
           if (dcPingTimer) { clearInterval(dcPingTimer); dcPingTimer = null; }
+          if (moveRafId !== null) { cancelAnimationFrame(moveRafId); moveRafId = null; }
+          pendingMove = null;
+          try { if (fastDc) fastDc.close(); } catch {}
           try { if (dc) dc.close(); } catch {}
           try { if (pc) pc.close(); } catch {}
           try { if (ws) ws.close(); } catch {}
+          fastDc = null;
+          fastMoveSeq = 0;
           dc = null;
           pc = null;
           ws = null;
+          hasSeparateAudio = false;
+          routeKind = 'p2p';
           activeSessionId = null;
           hasFirstFrame = false;
           canvasDecoding = false;
@@ -2572,6 +2654,10 @@
           resetZoom();
           updatePingUi(null);
           videoEl.srcObject = null;
+          if (audioEl) {
+            audioEl.srcObject = null;
+            audioEl.muted = true;
+          }
           connectBtn.disabled = false;
           connectBtn.textContent = 'Conectar ao PC';
           privacyActive = false;
@@ -2869,8 +2955,22 @@
               };
 
               pc.ontrack = (e) => {
-                if (e.streams && e.streams[0]) {
-                  videoEl.srcObject = e.streams[0];
+                applyLowLatencyReceiverHints(e.receiver, e.track ? e.track.kind : '');
+                const mediaStream = (e.streams && e.streams[0]) || new MediaStream([e.track]);
+                if (e.track && e.track.kind === 'audio') {
+                  hasSeparateAudio = true;
+                  if (audioEl) {
+                    audioEl.srcObject = mediaStream;
+                    audioEl.muted = !audioOn;
+                    if (audioOn) {
+                      audioEl.play().catch(() => {});
+                    }
+                  }
+                  return;
+                }
+                if (!e.track || e.track.kind === 'video') {
+                  videoEl.srcObject = mediaStream;
+                  videoEl.muted = hasSeparateAudio ? true : !audioOn;
                   loginView.style.display = 'none';
                   sessionView.classList.add('active');
                   syncVisualViewport();
@@ -2889,9 +2989,15 @@
               };
 
               pc.ondatachannel = (e) => {
+                if (e.channel && e.channel.label === 'input-fast') {
+                  fastDc = e.channel;
+                  return;
+                }
                 dc = e.channel;
                 dc.onopen = () => {
                   sendControl({ t: 'client-profile', profile: clientProfile });
+                  sendControl({ t: 'audio-toggle', enabled: audioOn });
+                  sendControl({ t: 'rel' });
                   if (currentQuality !== 'auto') {
                     sendControl({ t: 'quality', preset: currentQuality });
                   }
@@ -2900,7 +3006,33 @@
                     if (dc && dc.readyState === 'open') {
                       sendControl({ t: 'ping', ts: Date.now() });
                     }
-                  }, 4000);
+                    if (pc && transportMode === 'webrtc' && typeof pc.getStats === 'function') {
+                      pc.getStats().then((report) => {
+                        const candTypes = new Map();
+                        let selLocal = null;
+                        let selRemote = null;
+                        report.forEach((s) => {
+                          if ((s.type === 'local-candidate' || s.type === 'remote-candidate') && s.candidateType) {
+                            candTypes.set(s.id, s.candidateType);
+                          } else if (s.type === 'candidate-pair' && s.state === 'succeeded' && (s.nominated || selLocal === null)) {
+                            selLocal = s.localCandidateId || null;
+                            selRemote = s.remoteCandidateId || null;
+                          }
+                        });
+                        if (selLocal || selRemote) {
+                          const nextRoute =
+                            candTypes.get(selLocal) === 'relay' || candTypes.get(selRemote) === 'relay'
+                              ? 'turn'
+                              : 'p2p';
+                          if (nextRoute !== routeKind) {
+                            routeKind = nextRoute;
+                            transportTag.textContent = routeKind === 'turn' ? 'TURN' : 'P2P';
+                            transportTag.classList.toggle('relay', routeKind === 'turn');
+                          }
+                        }
+                      }).catch(() => {});
+                    }
+                  }, 3000);
                 };
                 dc.onmessage = (dcEv) => {
                   try {
@@ -2914,6 +3046,9 @@
                 const cs = pc.connectionState;
                 const is = pc.iceConnectionState;
                 if (cs === 'connected' || is === 'connected' || is === 'completed') {
+                  if (typeof pc.getReceivers === 'function') {
+                    pc.getReceivers().forEach((r) => applyLowLatencyReceiverHints(r));
+                  }
                   setConnHealth('ok');
                   if (disconnectGraceTimer) {
                     clearTimeout(disconnectGraceTimer);
@@ -3468,11 +3603,15 @@
         });
 
         // ===================== LIVE MOBILE KEYBOARD + SPECIAL KEYS =====================
+        // Diff-based IME-safe engine: works live on Android Gboard/Samsung, iOS Safari & PWA
+        // without blocking during composition or leaving Win/Ctrl/Alt modifiers stuck on host!
         const KBD_SENTINEL = '  ';
         let kbdComposing = false;
+        let prevKbdValue = KBD_SENTINEL;
 
         function resetKbdSentinel() {
           mobileKbdInput.value = KBD_SENTINEL;
+          prevKbdValue = KBD_SENTINEL;
           try {
             mobileKbdInput.setSelectionRange(KBD_SENTINEL.length, KBD_SENTINEL.length);
           } catch {}
@@ -3489,49 +3628,89 @@
 
         function closeMobileKeyboard() {
           mobileKeyboardOpen = false;
+          kbdComposing = false;
           mobileKeybar.classList.remove('open');
           dockKeyboard.classList.remove('active');
           if (document.activeElement === mobileKbdInput) {
             mobileKbdInput.blur();
           }
-          for (const code of Array.from(latchedMods)) {
-            sendControl({ t: 'ku', code });
-          }
-          latchedMods.clear();
-          document.querySelectorAll('[data-sticky-mod]').forEach((b) => b.classList.remove('latched'));
+          clearLatchedModsUi();
+          sendControl({ t: 'rel' });
           setTimeout(syncVisualViewport, 120);
         }
 
+        // Sends an atomic modifier chord (never leaves Win/Ctrl/Alt held down on host!)
         function sendKeyTapWithStickyMods(code, key) {
-          sendControl({ t: 'kd', code, key: key || code });
+          const modsList = Array.from(latchedMods);
+          let modsMask = 0;
+          for (const m of modsList) {
+            if (m === 'ShiftLeft' || m === 'ShiftRight') modsMask |= 1;
+            else if (m === 'ControlLeft' || m === 'ControlRight') modsMask |= 2;
+            else if (m === 'AltLeft' || m === 'AltRight') modsMask |= 4;
+            else if (m === 'MetaLeft' || m === 'MetaRight') modsMask |= 8;
+          }
+          for (const m of modsList) {
+            sendControl({ t: 'kd', code: m, key: m });
+          }
+          sendControl({ t: 'kd', code, key: key || code, mods: modsMask });
           sendControl({ t: 'ku', code, key: key || code });
-          if (latchedMods.size > 0) {
-            for (const m of Array.from(latchedMods)) {
-              sendControl({ t: 'ku', code: m });
-            }
-            latchedMods.clear();
-            document.querySelectorAll('[data-sticky-mod]').forEach((b) => b.classList.remove('latched'));
+          for (let i = modsList.length - 1; i >= 0; i -= 1) {
+            sendControl({ t: 'ku', code: modsList[i] });
+          }
+          if (modsList.length > 0) {
+            clearLatchedModsUi();
           }
         }
 
         function dispatchTypedString(text) {
           if (!text) return;
-          // If sticky modifiers (Ctrl/Alt/Win) are active and single ASCII char, send chord!
-          if (latchedMods.size > 0 && text.length === 1) {
-            const ch = text;
-            const upper = ch.toUpperCase();
+          // If sticky modifiers (Ctrl/Alt/Win/Shift) are armed and a single ASCII letter/digit arrives, emit atomic chord!
+          if (latchedMods.size > 0) {
+            const first = text[0];
+            const upper = first.toUpperCase();
             let code = '';
             if (upper >= 'A' && upper <= 'Z') code = 'Key' + upper;
-            else if (ch >= '0' && ch <= '9') code = 'Digit' + ch;
+            else if (first >= '0' && first <= '9') code = 'Digit' + first;
+            else if (first === ' ') code = 'Space';
             if (code) {
-              sendKeyTapWithStickyMods(code, ch);
+              sendKeyTapWithStickyMods(code, first);
+              if (text.length > 1) {
+                dispatchTypedString(text.slice(1));
+              }
               return;
             }
+            // Non-ASCII symbol/punctuation: disarm sticky mods cleanly before typing Unicode
+            clearLatchedModsUi();
           }
           const parts = text.split('\n');
           for (let i = 0; i < parts.length; i += 1) {
             if (parts[i]) sendControl({ t: 'txt', s: parts[i] });
             if (i < parts.length - 1) sendKeyTapWithStickyMods('Enter', 'Enter');
+          }
+        }
+
+        function syncMobileKbdDiff() {
+          const cur = mobileKbdInput.value;
+          if (cur === prevKbdValue) return;
+          let prefix = 0;
+          const minLen = Math.min(prevKbdValue.length, cur.length);
+          while (prefix < minLen && prevKbdValue.charCodeAt(prefix) === cur.charCodeAt(prefix)) {
+            prefix += 1;
+          }
+          const deleted = prevKbdValue.length - prefix;
+          const inserted = cur.slice(prefix);
+          prevKbdValue = cur;
+
+          for (let i = 0; i < deleted; i += 1) {
+            sendKeyTapWithStickyMods('Backspace', 'Backspace');
+          }
+          if (inserted) {
+            dispatchTypedString(inserted);
+          }
+
+          // Re-anchor sentinel ONLY when not actively inside an Android IME composition
+          if (!kbdComposing && (cur.length < KBD_SENTINEL.length || cur.length > 48)) {
+            resetKbdSentinel();
           }
         }
 
@@ -3541,44 +3720,31 @@
 
         mobileKbdInput.addEventListener('compositionend', () => {
           kbdComposing = false;
-          const val = mobileKbdInput.value;
-          if (val.length > KBD_SENTINEL.length) {
-            dispatchTypedString(val.slice(KBD_SENTINEL.length));
+          syncMobileKbdDiff();
+          if (mobileKbdInput.value.length > 24 || mobileKbdInput.value.length < KBD_SENTINEL.length) {
+            resetKbdSentinel();
           }
-          resetKbdSentinel();
         });
 
         mobileKbdInput.addEventListener('input', () => {
-          if (kbdComposing) return;
-          const val = mobileKbdInput.value;
-          if (val.length < KBD_SENTINEL.length) {
-            const delCount = KBD_SENTINEL.length - val.length;
-            for (let i = 0; i < delCount; i += 1) {
-              sendKeyTapWithStickyMods('Backspace', 'Backspace');
-            }
-            resetKbdSentinel();
-            return;
-          }
-          if (val.length > KBD_SENTINEL.length) {
-            const added = val.startsWith(KBD_SENTINEL)
-              ? val.slice(KBD_SENTINEL.length)
-              : val.trimStart();
-            if (added) dispatchTypedString(added);
-            resetKbdSentinel();
-          }
+          syncMobileKbdDiff();
         });
 
         mobileKbdInput.addEventListener('keydown', (e) => {
           if (e.key === 'Enter') {
             e.preventDefault();
             sendKeyTapWithStickyMods('Enter', 'Enter');
-            resetKbdSentinel();
+            if (!kbdComposing) resetKbdSentinel();
           } else if (e.key === 'Tab') {
             e.preventDefault();
             sendKeyTapWithStickyMods('Tab', 'Tab');
           } else if (e.key === 'Escape') {
             e.preventDefault();
             sendKeyTapWithStickyMods('Escape', 'Escape');
+          } else if (e.key === 'Backspace' && mobileKbdInput.value.length === 0) {
+            e.preventDefault();
+            sendKeyTapWithStickyMods('Backspace', 'Backspace');
+            if (!kbdComposing) resetKbdSentinel();
           }
         });
 
@@ -3593,7 +3759,7 @@
           }
         }, { passive: true });
 
-        // Sticky modifiers & tap keys on special bar
+        // Sticky modifiers on mobile bar: armed purely locally until next key -> sent atomically (zero stuck Win key!)
         document.querySelectorAll('[data-sticky-mod]').forEach((btn) => {
           btn.addEventListener('click', (e) => {
             e.preventDefault();
@@ -3602,11 +3768,13 @@
             if (latchedMods.has(code)) {
               latchedMods.delete(code);
               btn.classList.remove('latched');
-              sendControl({ t: 'ku', code });
+              // Second tap on Win sends clean single Win tap (Start Menu) without ever holding it stuck!
+              if (code === 'MetaLeft' && latchedMods.size === 0) {
+                sendControl({ t: 'combo', combo: 'win' });
+              }
             } else {
               latchedMods.add(code);
               btn.classList.add('latched');
-              sendControl({ t: 'kd', code });
             }
             if (mobileKeyboardOpen) mobileKbdInput.focus();
           });
@@ -3623,18 +3791,51 @@
 
         document.getElementById('btn-close-kbd').addEventListener('click', closeMobileKeyboard);
 
-        // Desktop Physical Keyboard Forwarding
+        // Desktop Physical Keyboard Forwarding (with modifier sync so Win/Ctrl/Alt never stick)
         stageEl.addEventListener('keydown', (e) => {
           const tag = document.activeElement ? document.activeElement.tagName : '';
           if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
           e.preventDefault();
-          sendControl({ t: 'kd', code: e.code, key: e.key });
+          if (!e.code || e.code === 'Unidentified') {
+            if (e.key && e.key.length === 1) {
+              sendControl({ t: 'txt', s: e.key });
+            }
+            return;
+          }
+          if (e.repeat && MODIFIER_CODES.has(e.code)) return;
+
+          if (!e.metaKey && e.code !== 'MetaLeft' && e.code !== 'MetaRight') {
+            if (heldDesktopKeys.delete('MetaLeft')) sendControl({ t: 'ku', code: 'MetaLeft' });
+            if (heldDesktopKeys.delete('MetaRight')) sendControl({ t: 'ku', code: 'MetaRight' });
+          }
+          if (!e.ctrlKey && e.code !== 'ControlLeft' && e.code !== 'ControlRight') {
+            if (heldDesktopKeys.delete('ControlLeft')) sendControl({ t: 'ku', code: 'ControlLeft' });
+            if (heldDesktopKeys.delete('ControlRight')) sendControl({ t: 'ku', code: 'ControlRight' });
+          }
+          if (!e.altKey && e.code !== 'AltLeft' && e.code !== 'AltRight') {
+            if (heldDesktopKeys.delete('AltLeft')) sendControl({ t: 'ku', code: 'AltLeft' });
+            if (heldDesktopKeys.delete('AltRight')) sendControl({ t: 'ku', code: 'AltRight' });
+          }
+          if (!e.shiftKey && e.code !== 'ShiftLeft' && e.code !== 'ShiftRight') {
+            if (heldDesktopKeys.delete('ShiftLeft')) sendControl({ t: 'ku', code: 'ShiftLeft' });
+            if (heldDesktopKeys.delete('ShiftRight')) sendControl({ t: 'ku', code: 'ShiftRight' });
+          }
+
+          const mods =
+            (e.shiftKey ? 1 : 0) |
+            (e.ctrlKey ? 2 : 0) |
+            (e.altKey ? 4 : 0) |
+            (e.metaKey ? 8 : 0);
+          heldDesktopKeys.add(e.code);
+          sendControl({ t: 'kd', code: e.code, key: e.key, mods });
         });
 
         stageEl.addEventListener('keyup', (e) => {
           const tag = document.activeElement ? document.activeElement.tagName : '';
           if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
           e.preventDefault();
+          if (!e.code || e.code === 'Unidentified') return;
+          heldDesktopKeys.delete(e.code);
           sendControl({ t: 'ku', code: e.code, key: e.key });
         });
 
@@ -3677,13 +3878,20 @@
 
         function toggleAudio() {
           audioOn = !audioOn;
-          videoEl.muted = !audioOn;
+          if (hasSeparateAudio && audioEl) {
+            videoEl.muted = true;
+            audioEl.muted = !audioOn;
+            if (audioOn) audioEl.play().catch(() => {});
+          } else {
+            videoEl.muted = !audioOn;
+            if (audioOn) tryPlayVideo();
+          }
+          sendControl({ t: 'audio-toggle', enabled: audioOn });
           const lbl = audioOn ? 'Som: On' : 'Som: Off';
           btnAudio.textContent = lbl;
           btnAudio.classList.toggle('active', audioOn);
           btnMobileAudio.textContent = lbl;
           btnMobileAudio.classList.toggle('active', audioOn);
-          if (audioOn) tryPlayVideo();
         }
 
         function togglePrivacy() {

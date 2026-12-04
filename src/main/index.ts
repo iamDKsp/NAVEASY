@@ -549,7 +549,10 @@ function awaitWithTimeout(promise: Promise<void>, timeoutMs: number): Promise<vo
   });
 }
 
-function assertTrustedSender(event: IpcMainInvokeEvent): void {
+function assertTrustedSender(event: {
+  sender: Electron.WebContents;
+  senderFrame?: Electron.WebFrameMain | null;
+}): void {
   if (!mainWindow || mainWindow.isDestroyed()) {
     throw new Error('Main window is unavailable');
   }
@@ -2834,10 +2837,12 @@ function registerIpcHandlers(): void {
     return { ok: true };
   });
 
-  handle(IPC_CHANNELS.REMOTE_INJECT_INPUT, async (rawPayload: unknown) => {
-    const { sessionId, sourceId, event } = unwrapValidation(
-      validateRemoteInputPayload(rawPayload),
-    );
+  const dispatchRemoteInput = async (
+    rawPayload: unknown,
+  ): Promise<{ ok: boolean }> => {
+    const validated = validateRemoteInputPayload(rawPayload);
+    if (!validated.ok) return { ok: false };
+    const { sessionId, sourceId, event } = validated.value;
     const rm = ensureRemoteManager();
     if (!rm.isSessionAuthorized(sessionId)) {
       return { ok: false };
@@ -2863,7 +2868,28 @@ function registerIpcHandlers(): void {
         onGhostClick: () => ensureRemoteCursorOverlay().pulseClick(),
       }),
     };
+  };
+
+  handle(IPC_CHANNELS.REMOTE_INJECT_INPUT, async (rawPayload: unknown) => {
+    // Keep strict throw behavior for invalid payloads on invoke channel
+    unwrapValidation(validateRemoteInputPayload(rawPayload));
+    return dispatchRemoteInput(rawPayload);
   });
+
+  // Zero-round-trip fire-and-forget fast path for high-frequency mouse & keyboard injection
+  const onFastRemoteInput = (
+    event: Electron.IpcMainEvent,
+    rawPayload: unknown,
+  ): void => {
+    try {
+      assertTrustedSender(event);
+    } catch {
+      return;
+    }
+    void dispatchRemoteInput(rawPayload).catch(() => {});
+  };
+  ipcMain.removeAllListeners(IPC_CHANNELS.REMOTE_INJECT_INPUT_FAST);
+  ipcMain.on(IPC_CHANNELS.REMOTE_INJECT_INPUT_FAST, onFastRemoteInput);
 
   handle(
     IPC_CHANNELS.REMOTE_START_PARALLEL_STREAM,
@@ -3329,6 +3355,10 @@ function registerIpcHandlers(): void {
   });
 
   cleanupListeners.push(() => {
+    ipcMain.removeListener(
+      IPC_CHANNELS.REMOTE_INJECT_INPUT_FAST,
+      onFastRemoteInput,
+    );
     for (const ch of registeredChannels) {
       ipcMain.removeHandler(ch);
     }
@@ -3492,9 +3522,11 @@ async function createMainWindow(options?: {
   });
 
   // Global keyboard shortcuts while focus is in the renderer shell
+  // Bypass when an overlay (such as full-screen Remote Viewer) suspends views so Ctrl+1..9/T/W/L/R/F5 reach the remote PC!
   mainWindow.webContents.on('before-input-event', (event, input) => {
+    if (!viewportManager || viewportManager.isViewsSuspended()) return;
     const action = matchShortcutInput(input);
-    if (!action || !viewportManager) return;
+    if (!action) return;
 
     event.preventDefault();
     viewportManager.handleShortcutAction(action);

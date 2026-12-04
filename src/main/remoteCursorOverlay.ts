@@ -114,23 +114,17 @@ export class RemoteCursorOverlay {
 
   moveToPhysical(physX: number, physY: number): void {
     const now = Date.now();
-    if (now - this.lastMoveAt < 12) return;
+    if (now - this.lastMoveAt < 6) return;
     this.lastMoveAt = now;
 
     const win = this.ensureWindow();
     if (!win || win.isDestroyed()) return;
 
     const dip = this.physicalToDip(physX, physY);
+    const targetX = Math.round(dip.x - HOTSPOT_OFFSET_X);
+    const targetY = Math.round(dip.y - HOTSPOT_OFFSET_Y);
     try {
-      win.setBounds(
-        {
-          x: Math.round(dip.x - HOTSPOT_OFFSET_X),
-          y: Math.round(dip.y - HOTSPOT_OFFSET_Y),
-          width: OVERLAY_WIDTH,
-          height: OVERLAY_HEIGHT,
-        },
-        false,
-      );
+      win.setPosition(targetX, targetY, false);
       if (!this.visible && this.ready) {
         win.showInactive();
         win.setAlwaysOnTop(true, 'screen-saver');
