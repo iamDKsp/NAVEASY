@@ -11,6 +11,9 @@
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="NavEasy" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <title>NavEasy Remote — by Teltech</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -286,6 +289,36 @@
       button.secondary:hover,
       button.secondary:active {
         background: var(--bg-elevated);
+      }
+
+      button.install-app-btn {
+        display: none;
+        width: 100%;
+        min-height: 42px;
+        margin-top: 10px;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        background: var(--bg-canvas);
+        color: var(--ink-secondary);
+        border: 1px solid var(--border-strong);
+        border-radius: 11px;
+        padding: 10px 14px;
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+        transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+      }
+
+      button.install-app-btn.visible {
+        display: inline-flex;
+      }
+
+      button.install-app-btn:hover,
+      button.install-app-btn:active {
+        background: var(--bg-elevated);
+        color: var(--ink);
+        border-color: var(--accent-border);
       }
 
       .status-box {
@@ -1331,6 +1364,10 @@
 
         <button type="submit" class="primary" id="connect-btn">
           Conectar ao PC
+        </button>
+
+        <button type="button" class="install-app-btn" id="pwa-install-btn">
+          Instalar como aplicativo
         </button>
 
         <div id="status-box" class="status-box"></div>
@@ -3950,6 +3987,50 @@
         document.getElementById('btn-disconnect').addEventListener('click', disconnectNow);
         document.getElementById('btn-mobile-disconnect').addEventListener('click', disconnectNow);
         document.getElementById('btn-sheet-disconnect').addEventListener('click', disconnectNow);
+
+        // ===================== PWA SERVICE WORKER & INSTALL PROMPT =====================
+        const pwaInstallBtn = document.getElementById('pwa-install-btn');
+        let deferredInstallPrompt = null;
+
+        if ('serviceWorker' in navigator && window.isSecureContext) {
+          window.addEventListener('load', () => {
+            navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
+          });
+        }
+
+        const isStandalonePwa =
+          (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) ||
+          window.navigator.standalone === true;
+
+        window.addEventListener('beforeinstallprompt', (ev) => {
+          if (isStandalonePwa) return;
+          ev.preventDefault();
+          deferredInstallPrompt = ev;
+          if (pwaInstallBtn) {
+            pwaInstallBtn.classList.add('visible');
+          }
+        });
+
+        window.addEventListener('appinstalled', () => {
+          deferredInstallPrompt = null;
+          if (pwaInstallBtn) {
+            pwaInstallBtn.classList.remove('visible');
+          }
+          showToast('NavEasy Remote instalado como aplicativo!');
+        });
+
+        if (pwaInstallBtn) {
+          pwaInstallBtn.addEventListener('click', async () => {
+            if (!deferredInstallPrompt) return;
+            const promptEv = deferredInstallPrompt;
+            deferredInstallPrompt = null;
+            pwaInstallBtn.classList.remove('visible');
+            try {
+              await promptEv.prompt();
+              await promptEv.userChoice;
+            } catch {}
+          });
+        }
 
         syncTouchModeUi();
       })();

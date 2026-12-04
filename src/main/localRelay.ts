@@ -3,21 +3,75 @@ import http from 'node:http';
 import type net from 'node:net';
 import os from 'node:os';
 import webClientHtml from '../../remote-relay/web-client.html?raw';
+import serviceWorkerJs from '../../remote-relay/sw.js?raw';
+import icon192DataUri from '../../remote-relay/icons/icon-192.png?inline';
+import icon512DataUri from '../../remote-relay/icons/icon-512.png?inline';
+import iconMaskable192DataUri from '../../remote-relay/icons/icon-maskable-192.png?inline';
+import iconMaskable512DataUri from '../../remote-relay/icons/icon-maskable-512.png?inline';
+import appleTouchIconDataUri from '../../remote-relay/icons/apple-touch-icon.png?inline';
+import favicon32DataUri from '../../remote-relay/icons/favicon-32.png?inline';
 
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const MAX_PAYLOAD_BYTES = 1024 * 1024;
 const MAX_RELAY_FRAME_BACKLOG_BYTES = 512 * 1024;
 const DEVICE_ID_RE = /^[a-z0-9]{6,20}$/i;
 const PWA_MANIFEST_JSON = JSON.stringify({
+  id: '/',
   name: 'NavEasy Remote',
   short_name: 'NavEasy',
   description: 'Acesso remoto pessoal criptografado — by Teltech',
   start_url: '/',
+  scope: '/',
   display: 'standalone',
+  display_override: ['standalone', 'minimal-ui'],
   background_color: '#050505',
   theme_color: '#050505',
   orientation: 'any',
+  categories: ['utilities', 'productivity'],
+  icons: [
+    {
+      src: '/icons/icon-192.png',
+      sizes: '192x192',
+      type: 'image/png',
+      purpose: 'any',
+    },
+    {
+      src: '/icons/icon-512.png',
+      sizes: '512x512',
+      type: 'image/png',
+      purpose: 'any',
+    },
+    {
+      src: '/icons/icon-maskable-192.png',
+      sizes: '192x192',
+      type: 'image/png',
+      purpose: 'maskable',
+    },
+    {
+      src: '/icons/icon-maskable-512.png',
+      sizes: '512x512',
+      type: 'image/png',
+      purpose: 'maskable',
+    },
+  ],
 });
+
+function decodeDataUriPng(dataUri: string): Buffer {
+  const commaIdx = dataUri.indexOf(',');
+  const b64 = commaIdx >= 0 ? dataUri.slice(commaIdx + 1) : dataUri;
+  return Buffer.from(b64, 'base64');
+}
+
+const LOCAL_PWA_ICONS: ReadonlyMap<string, Buffer> = new Map([
+  ['/icons/icon-192.png', decodeDataUriPng(icon192DataUri)],
+  ['/icons/icon-512.png', decodeDataUriPng(icon512DataUri)],
+  ['/icons/icon-maskable-192.png', decodeDataUriPng(iconMaskable192DataUri)],
+  ['/icons/icon-maskable-512.png', decodeDataUriPng(iconMaskable512DataUri)],
+  ['/icons/apple-touch-icon.png', decodeDataUriPng(appleTouchIconDataUri)],
+  ['/apple-touch-icon.png', decodeDataUriPng(appleTouchIconDataUri)],
+  ['/icons/favicon-32.png', decodeDataUriPng(favicon32DataUri)],
+  ['/favicon.ico', decodeDataUriPng(favicon32DataUri)],
+]);
 
 function encodeFrame(opcode: number, payload: Buffer = Buffer.alloc(0)): Buffer {
   const len = payload.length;
@@ -239,21 +293,47 @@ export class LocalLanRelayServer {
         );
         return;
       }
-      if (reqUrl.pathname === '/manifest.webmanifest') {
+      const isGetOrHead = req.method === 'GET' || req.method === 'HEAD';
+      if (isGetOrHead && reqUrl.pathname === '/manifest.webmanifest') {
+        const body = Buffer.from(PWA_MANIFEST_JSON, 'utf8');
         res.writeHead(200, {
           'Content-Type': 'application/manifest+json; charset=utf-8',
-          'Cache-Control': 'no-store',
+          'Content-Length': String(body.length),
+          'Cache-Control': 'public, max-age=300',
         });
-        res.end(PWA_MANIFEST_JSON);
+        res.end(req.method === 'HEAD' ? undefined : body);
         return;
       }
-      if (reqUrl.pathname === '/' || reqUrl.pathname === '/index.html') {
+      if (isGetOrHead && reqUrl.pathname === '/sw.js') {
+        const body = Buffer.from(serviceWorkerJs, 'utf8');
+        res.writeHead(200, {
+          'Content-Type': 'application/javascript; charset=utf-8',
+          'Content-Length': String(body.length),
+          'Cache-Control': 'no-cache',
+          'Service-Worker-Allowed': '/',
+        });
+        res.end(req.method === 'HEAD' ? undefined : body);
+        return;
+      }
+      if (isGetOrHead && LOCAL_PWA_ICONS.has(reqUrl.pathname)) {
+        const iconBuf = LOCAL_PWA_ICONS.get(reqUrl.pathname)!;
+        res.writeHead(200, {
+          'Content-Type': 'image/png',
+          'Content-Length': String(iconBuf.length),
+          'Cache-Control': 'public, max-age=86400',
+        });
+        res.end(req.method === 'HEAD' ? undefined : iconBuf);
+        return;
+      }
+      if (isGetOrHead && (reqUrl.pathname === '/' || reqUrl.pathname === '/index.html')) {
+        const body = Buffer.from(webClientHtml, 'utf8');
         res.writeHead(200, {
           'Content-Type': 'text/html; charset=utf-8',
+          'Content-Length': String(body.length),
           'Cache-Control': 'no-store',
           'X-Content-Type-Options': 'nosniff',
         });
-        res.end(webClientHtml);
+        res.end(req.method === 'HEAD' ? undefined : body);
         return;
       }
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });

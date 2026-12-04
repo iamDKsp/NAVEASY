@@ -12,15 +12,56 @@ const DEVICE_ID_RE = /^[a-z0-9]{6,20}$/i;
 const KEEP_ALIVE_MS = 25000;
 const MAX_RELAY_FRAME_BACKLOG_BYTES = 512 * 1024;
 const PWA_MANIFEST_JSON = JSON.stringify({
+  id: '/',
   name: 'NavEasy Remote',
   short_name: 'NavEasy',
   description: 'Acesso remoto pessoal criptografado — by Teltech',
   start_url: '/',
+  scope: '/',
   display: 'standalone',
+  display_override: ['standalone', 'minimal-ui'],
   background_color: '#050505',
   theme_color: '#050505',
   orientation: 'any',
+  categories: ['utilities', 'productivity'],
+  icons: [
+    {
+      src: '/icons/icon-192.png',
+      sizes: '192x192',
+      type: 'image/png',
+      purpose: 'any',
+    },
+    {
+      src: '/icons/icon-512.png',
+      sizes: '512x512',
+      type: 'image/png',
+      purpose: 'any',
+    },
+    {
+      src: '/icons/icon-maskable-192.png',
+      sizes: '192x192',
+      type: 'image/png',
+      purpose: 'maskable',
+    },
+    {
+      src: '/icons/icon-maskable-512.png',
+      sizes: '512x512',
+      type: 'image/png',
+      purpose: 'maskable',
+    },
+  ],
 });
+
+const PWA_ICON_FILES = {
+  '/icons/icon-192.png': 'icon-192.png',
+  '/icons/icon-512.png': 'icon-512.png',
+  '/icons/icon-maskable-192.png': 'icon-maskable-192.png',
+  '/icons/icon-maskable-512.png': 'icon-maskable-512.png',
+  '/icons/apple-touch-icon.png': 'apple-touch-icon.png',
+  '/apple-touch-icon.png': 'apple-touch-icon.png',
+  '/icons/favicon-32.png': 'favicon-32.png',
+  '/favicon.ico': 'favicon-32.png',
+};
 
 function normalizeDeviceId(raw) {
   return String(raw || '')
@@ -64,6 +105,18 @@ export function createRelayServer(options = {}) {
   const webClientHtml = fs.existsSync(htmlPath)
     ? fs.readFileSync(htmlPath, 'utf8')
     : '<!doctype html><html><body><h1>NavEasy Remote Relay</h1></body></html>';
+  const swPath = options.swPath || path.join(__dirname, 'sw.js');
+  const serviceWorkerJs = fs.existsSync(swPath)
+    ? fs.readFileSync(swPath, 'utf8')
+    : '';
+  const iconsDir = options.iconsDir || path.join(__dirname, 'icons');
+  const iconBuffers = new Map();
+  for (const [routePath, fileName] of Object.entries(PWA_ICON_FILES)) {
+    const filePath = path.join(iconsDir, fileName);
+    if (fs.existsSync(filePath)) {
+      iconBuffers.set(routePath, fs.readFileSync(filePath));
+    }
+  }
   const iceServers = buildIceServersFromEnv(options.iceServers);
 
   // Registered Host PCs: deviceId -> { ws, deviceId, hostName, registeredAt }
@@ -271,21 +324,50 @@ export function createRelayServer(options = {}) {
       return;
     }
 
-    if (req.method === 'GET' && reqUrl.pathname === '/manifest.webmanifest') {
+    const isGetOrHead = req.method === 'GET' || req.method === 'HEAD';
+
+    if (isGetOrHead && reqUrl.pathname === '/manifest.webmanifest') {
+      const body = Buffer.from(PWA_MANIFEST_JSON, 'utf8');
       res.writeHead(200, {
         'Content-Type': 'application/manifest+json; charset=utf-8',
-        'Cache-Control': 'no-store',
+        'Content-Length': String(body.length),
+        'Cache-Control': 'public, max-age=300',
       });
-      res.end(PWA_MANIFEST_JSON);
+      res.end(req.method === 'HEAD' ? undefined : body);
       return;
     }
 
-    if (req.method === 'GET' && (reqUrl.pathname === '/' || reqUrl.pathname === '/index.html')) {
+    if (isGetOrHead && reqUrl.pathname === '/sw.js' && serviceWorkerJs) {
+      const body = Buffer.from(serviceWorkerJs, 'utf8');
+      res.writeHead(200, {
+        'Content-Type': 'application/javascript; charset=utf-8',
+        'Content-Length': String(body.length),
+        'Cache-Control': 'no-cache',
+        'Service-Worker-Allowed': '/',
+      });
+      res.end(req.method === 'HEAD' ? undefined : body);
+      return;
+    }
+
+    if (isGetOrHead && iconBuffers.has(reqUrl.pathname)) {
+      const iconBuf = iconBuffers.get(reqUrl.pathname);
+      res.writeHead(200, {
+        'Content-Type': 'image/png',
+        'Content-Length': String(iconBuf.length),
+        'Cache-Control': 'public, max-age=86400',
+      });
+      res.end(req.method === 'HEAD' ? undefined : iconBuf);
+      return;
+    }
+
+    if (isGetOrHead && (reqUrl.pathname === '/' || reqUrl.pathname === '/index.html')) {
+      const body = Buffer.from(webClientHtml, 'utf8');
       res.writeHead(200, {
         'Content-Type': 'text/html; charset=utf-8',
+        'Content-Length': String(body.length),
         'Cache-Control': 'no-store',
       });
-      res.end(webClientHtml);
+      res.end(req.method === 'HEAD' ? undefined : body);
       return;
     }
 

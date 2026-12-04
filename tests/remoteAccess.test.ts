@@ -840,18 +840,62 @@ describe('NavEasy Remote — Auth, Input Mapping & Signaling Relay', () => {
         );
       });
 
-    // 1. Cloud Relay checks (manifest, ping/pong, mobile clientProfile forwarding, valid inline JS)
+    // 1. Cloud Relay checks (manifest, PWA icons, SW, ping/pong, mobile clientProfile forwarding, valid inline JS)
     const relay = createRelayServer();
     const { port } = await relay.start(0, '127.0.0.1');
+    const isValidPng = (buf: Buffer) =>
+      buf.length > 8 &&
+      buf[0] === 0x89 &&
+      buf[1] === 0x50 &&
+      buf[2] === 0x4e &&
+      buf[3] === 0x47;
     try {
       const manifestRes = await fetch(`http://127.0.0.1:${port}/manifest.webmanifest`);
       expect(manifestRes.ok).toBe(true);
-      const manifest = (await manifestRes.json()) as { display: string; short_name: string };
+      expect(manifestRes.headers.get('content-type')).toContain('application/manifest+json');
+      const manifest = (await manifestRes.json()) as {
+        id: string;
+        scope: string;
+        start_url: string;
+        display: string;
+        short_name: string;
+        icons: Array<{ src: string; sizes: string; type: string; purpose: string }>;
+      };
+      expect(manifest.id).toBe('/');
+      expect(manifest.scope).toBe('/');
+      expect(manifest.start_url).toBe('/');
       expect(manifest.display).toBe('standalone');
       expect(manifest.short_name).toBe('NavEasy');
+      expect(Array.isArray(manifest.icons)).toBe(true);
+      expect(manifest.icons.some((i) => i.sizes === '192x192' && i.purpose === 'any')).toBe(true);
+      expect(manifest.icons.some((i) => i.sizes === '512x512' && i.purpose === 'any')).toBe(true);
+      expect(manifest.icons.some((i) => i.sizes === '512x512' && i.purpose === 'maskable')).toBe(true);
+
+      for (const icon of manifest.icons) {
+        const iconRes = await fetch(`http://127.0.0.1:${port}${icon.src}`);
+        expect(iconRes.ok).toBe(true);
+        expect(iconRes.headers.get('content-type')).toBe('image/png');
+        const iconBuf = Buffer.from(await iconRes.arrayBuffer());
+        expect(isValidPng(iconBuf)).toBe(true);
+      }
+
+      const appleIconRes = await fetch(`http://127.0.0.1:${port}/apple-touch-icon.png`);
+      expect(appleIconRes.ok).toBe(true);
+      expect(isValidPng(Buffer.from(await appleIconRes.arrayBuffer()))).toBe(true);
+
+      const swRes = await fetch(`http://127.0.0.1:${port}/sw.js`);
+      expect(swRes.ok).toBe(true);
+      expect(swRes.headers.get('content-type')).toContain('application/javascript');
+      expect(swRes.headers.get('service-worker-allowed')).toBe('/');
+      const swText = await swRes.text();
+      expect(swText).toContain("addEventListener('fetch'");
+      expect(() => new Function(swText)).not.toThrow();
 
       const html = await (await fetch(`http://127.0.0.1:${port}/`)).text();
       expect(html).toContain('viewport-fit=cover');
+      expect(html).toContain('apple-touch-icon');
+      expect(html).toContain("serviceWorker.register('/sw.js'");
+      expect(html).toContain('id="pwa-install-btn"');
       expect(html).toContain('id="mobile-dock"');
       expect(html).toContain('id="mobile-keybar"');
       expect(html).toContain('id="virtual-cursor"');
@@ -904,6 +948,17 @@ describe('NavEasy Remote — Auth, Input Mapping & Signaling Relay', () => {
 
       const lanManifestRes = await fetch(`http://127.0.0.1:${lanPort}/manifest.webmanifest`);
       expect(lanManifestRes.ok).toBe(true);
+      const lanManifest = (await lanManifestRes.json()) as { icons?: Array<{ src: string }> };
+      expect((lanManifest.icons || []).length).toBeGreaterThanOrEqual(4);
+
+      const lanIconRes = await fetch(`http://127.0.0.1:${lanPort}/icons/icon-192.png`);
+      expect(lanIconRes.ok).toBe(true);
+      expect(lanIconRes.headers.get('content-type')).toBe('image/png');
+      expect(isValidPng(Buffer.from(await lanIconRes.arrayBuffer()))).toBe(true);
+
+      const lanSwRes = await fetch(`http://127.0.0.1:${lanPort}/sw.js`);
+      expect(lanSwRes.ok).toBe(true);
+      expect(lanSwRes.headers.get('content-type')).toContain('application/javascript');
 
       const lanWs = await openWs(`ws://127.0.0.1:${lanPort}/ws`);
       const lanPongP = nextJson(lanWs);
