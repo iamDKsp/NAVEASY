@@ -581,6 +581,16 @@ html[data-theme="light"] .teltech-symbol-plain {
   background-size: 100% 100%;
 }
 
+/* Keep both dark-stroke transparent favicons (e.g. GitHub/HTTPBin) and light favicons legible on either theme */
+.bookmark-favicon-img {
+  filter: drop-shadow(0 0 1.25px rgba(255, 255, 255, 0.52))
+    drop-shadow(0 1px 2px rgba(0, 0, 0, 0.45));
+}
+
+html[data-theme="light"] .bookmark-favicon-img {
+  filter: drop-shadow(0 0 1px rgba(0, 0, 0, 0.22));
+}
+
 @media (prefers-reduced-motion: reduce) {
   .update-modal-enter,
   .update-modal-returning,

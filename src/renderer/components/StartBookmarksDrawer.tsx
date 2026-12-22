@@ -78,7 +78,7 @@ const SiteFaviconGlyph: React.FC<SiteFaviconBadgeProps> = ({
         loading="lazy"
         decoding="async"
         onError={onError}
-        className={`${imgDim} shrink-0 rounded-[4px] object-contain transition-opacity duration-200`}
+        className={`${imgDim} bookmark-favicon-img shrink-0 rounded-[4px] object-contain transition-opacity duration-200`}
       />
     );
   }
@@ -465,7 +465,7 @@ export const StartBookmarksDrawer: React.FC<StartBookmarksDrawerProps> = ({
               <div
                 key={`preview-${revealCycle}`}
                 data-bookmarks-grid="preview"
-                className="grid max-h-[340px] grid-cols-1 gap-2.5 overflow-y-auto px-0.5 py-0.5 pr-1 sm:grid-cols-2"
+                className="grid max-h-[404px] grid-cols-1 gap-2.5 overflow-y-auto px-0.5 py-0.5 pr-1 sm:grid-cols-2"
               >
                 {bookmarks.map((item, idx) => {
                   const meta = getBookmarkDisplayMeta(item);
@@ -499,7 +499,7 @@ export const StartBookmarksDrawer: React.FC<StartBookmarksDrawerProps> = ({
                         className="flex min-w-0 flex-1 flex-col text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/40"
                       >
                         {/* Preview Screen Area (Live Screenshot OR Chrome Mini-Browser Window with Site Logo) */}
-                        <div className="relative h-[96px] w-full overflow-hidden border-b border-line/70 bg-canvas">
+                        <div className="relative h-[84px] w-full overflow-hidden border-b border-line/70 bg-canvas">
                           {showThumb && thumbSrc ? (
                             <>
                               <img
@@ -568,7 +568,7 @@ export const StartBookmarksDrawer: React.FC<StartBookmarksDrawerProps> = ({
 
                               {/* Centered Elevated Site Logo Pedestal */}
                               <div className="relative flex flex-1 items-center justify-center">
-                                <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-line-strong/80 bg-surface/90 shadow-md backdrop-blur-md transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:-translate-y-0.5 group-hover:scale-110">
+                                <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-line-strong/85 bg-elevated/95 shadow-md backdrop-blur-md transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:-translate-y-0.5 group-hover:scale-110">
                                   <SiteFaviconGlyph
                                     item={item}
                                     size="lg"
@@ -661,7 +661,7 @@ export const StartBookmarksDrawer: React.FC<StartBookmarksDrawerProps> = ({
                         title={`${item.label}\n${item.url}`}
                         className="flex w-full flex-col items-center px-2 py-3 text-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/40 rounded-xl"
                       >
-                        <div className="flex h-11 w-11 items-center justify-center rounded-2xl border border-line-strong/75 bg-canvas/85 shadow-sm transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:scale-110">
+                        <div className="flex h-11 w-11 items-center justify-center rounded-2xl border border-line-strong/80 bg-elevated/90 shadow-sm transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:scale-110">
                           <SiteFaviconGlyph
                             item={item}
                             size="lg"
