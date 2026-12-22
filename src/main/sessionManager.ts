@@ -56,6 +56,24 @@ export interface SessionCookiesLike {
     expirationDate?: number;
   }): Promise<void>;
   remove(url: string, name: string): Promise<void>;
+  flushStore?(): Promise<void>;
+}
+
+export interface SessionWebRequestLike {
+  onBeforeSendHeaders(
+    listener:
+      | ((
+          details: {
+            url: string;
+            requestHeaders: Record<string, string>;
+          },
+          callback: (response: {
+            cancel?: boolean;
+            requestHeaders?: Record<string, string>;
+          }) => void,
+        ) => void)
+      | null,
+  ): void;
 }
 
 export interface SessionLike {
@@ -67,6 +85,7 @@ export interface SessionLike {
   setUserAgent?(userAgent: string, acceptLanguages?: string): void;
   on?(event: string, listener: (...args: unknown[]) => void): unknown;
   cookies?: SessionCookiesLike;
+  webRequest?: SessionWebRequestLike;
   fetch?: (input: string, init?: RequestInit) => Promise<Response>;
 }
 
@@ -627,6 +646,28 @@ export class SessionManager {
 
     this.emitChange();
     return { deleted: true, activeProfileId: this.activeProfileId };
+  }
+
+  /**
+   * Flushes Chromium's cookie SQLite stores for all instantiated persistent (`persist:`)
+   * sessions so logins created right before app shutdown are guaranteed written to disk.
+   */
+  async flushPersistentSessions(): Promise<void> {
+    const tasks: Array<Promise<void>> = [];
+    for (const profile of this.profiles.values()) {
+      if (profile.kind !== 'persist') continue;
+      const ses = this.sessions.get(profile.partition);
+      if (ses?.cookies && typeof ses.cookies.flushStore === 'function') {
+        tasks.push(
+          ses.cookies.flushStore().catch(() => {
+            // Best-effort flush on quit
+          }),
+        );
+      }
+    }
+    if (tasks.length > 0) {
+      await Promise.all(tasks);
+    }
   }
 }
 

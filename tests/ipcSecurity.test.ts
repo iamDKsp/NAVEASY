@@ -1,10 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
   IPC_CHANNELS,
+  buildChromeClientHintsHeaders,
   buildNativeDesktopUserAgent,
+  buildReducedChromeUserAgent,
   buildSearchUrl,
   isAllowedNavigationUrl,
+  isOAuthPopupUrl,
+  isProtectedAuthUrl,
   validateBookmarkInput,
+  validateCreatePasswordInput,
   validateCreateTabInput,
   validateCreateViewportInput,
   validateHistoryQuery,
@@ -17,6 +22,9 @@ import {
   validateNavigationUrl,
   validateNetworkConditionPreset,
   validateOmniboxQuery,
+  validatePasswordImportCsvInput,
+  validatePasswordPromptResolution,
+  validatePasswordSettingsPatch,
   validatePreferencesPatch,
   validateProfileInput,
   validateProxyConfig,
@@ -26,6 +34,7 @@ import {
   validateSearchEngineId,
   validateSecurityExportInput,
   validateSetCookieInput,
+  validateUpdatePasswordInput,
   validateViewportBounds,
   validateWebStorageKind,
   validateWebStorageRemoveInput,
@@ -778,6 +787,29 @@ describe('IPC Payload Validators (v1 + v2)', () => {
           url: 'javascript:alert(1)',
         }).ok,
       ).toBe(false);
+      expect(
+        validateBookmarkInput({
+          label: 'Teltech Ledger',
+          url: 'https://ledger.teltech.com.br/',
+          faviconUrl: 'https://ledger.teltech.com.br/favicon.ico',
+          sourceViewportId: 'vp-1',
+        }),
+      ).toEqual({
+        ok: true,
+        value: {
+          label: 'Teltech Ledger',
+          url: 'https://ledger.teltech.com.br/',
+          faviconUrl: 'https://ledger.teltech.com.br/favicon.ico',
+          sourceViewportId: 'vp-1',
+        },
+      });
+      expect(
+        validateBookmarkInput({
+          label: 'Bad Favicon',
+          url: 'https://example.com/',
+          faviconUrl: 'file:///etc/passwd',
+        }).ok,
+      ).toBe(false);
     });
   });
 
@@ -959,9 +991,106 @@ describe('IPC Payload Validators (v1 + v2)', () => {
       expect(IPC_CHANNELS.UPDATE_DOWNLOAD).toBe('naveasy:update:download');
       expect(IPC_CHANNELS.UPDATE_INSTALL).toBe('naveasy:update:install');
       expect(IPC_CHANNELS.EVENT_UPDATE_STATE).toBe('naveasy:event:update-state');
+      expect(IPC_CHANNELS.PASSWORDS_GET_VAULT).toBe('naveasy:passwords:get-vault');
+      expect(IPC_CHANNELS.EVENT_PASSWORDS_CHANGED).toBe('naveasy:event:passwords-changed');
+      expect(IPC_CHANNELS.EVENT_PASSWORD_PROMPT).toBe('naveasy:event:password-prompt');
       for (const channel of channels) {
         expect(channel.startsWith('naveasy:')).toBe(true);
       }
+    });
+
+    it('validates password manager payloads and protected auth / Client Hints helpers', () => {
+      expect(
+        validateCreatePasswordInput({
+          url: 'github.com/login',
+          username: 'dev@teltech.com',
+          password: 'MyStrongPassword!1',
+          siteName: 'GitHub',
+          note: 'Prod account',
+        }),
+      ).toMatchObject({
+        ok: true,
+        value: {
+          url: 'https://github.com/login',
+          username: 'dev@teltech.com',
+          password: 'MyStrongPassword!1',
+          siteName: 'GitHub',
+        },
+      });
+      expect(
+        validateCreatePasswordInput({
+          url: 'javascript:alert(1)',
+          username: 'a',
+          password: 'b',
+        }).ok,
+      ).toBe(false);
+      expect(
+        validateCreatePasswordInput({
+          url: 'https://example.com',
+          username: 'a',
+          password: '',
+        }).ok,
+      ).toBe(false);
+
+      expect(
+        validateUpdatePasswordInput({
+          id: 'pw-1234',
+          username: 'updated@teltech.com',
+          password: 'NewPassword#2',
+        }).ok,
+      ).toBe(true);
+      expect(
+        validateUpdatePasswordInput({ id: '../bad', password: 'abc' }).ok,
+      ).toBe(false);
+
+      expect(validatePasswordSettingsPatch({ offerToSave: false })).toEqual({
+        ok: true,
+        value: { offerToSave: false },
+      });
+      expect(validatePasswordSettingsPatch({}).ok).toBe(false);
+      expect(validatePasswordSettingsPatch({ offerToSave: 'yes' }).ok).toBe(false);
+
+      expect(
+        validatePasswordPromptResolution({
+          promptId: 'pwp-123',
+          action: 'save',
+          username: 'user@test.com',
+          password: 'pw',
+        }).ok,
+      ).toBe(true);
+      expect(
+        validatePasswordPromptResolution({
+          promptId: 'pwp-123',
+          action: 'hack',
+        }).ok,
+      ).toBe(false);
+
+      expect(
+        validatePasswordImportCsvInput({
+          csvText: 'name,url,username,password\nSite,https://a.com,u,p',
+        }).ok,
+      ).toBe(true);
+      expect(validatePasswordImportCsvInput({ csvText: '   ' }).ok).toBe(false);
+
+      // Auth protection & Client Hints helpers
+      expect(isProtectedAuthUrl('https://accounts.google.com/v3/signin')).toBe(true);
+      expect(isProtectedAuthUrl('https://login.microsoftonline.com/common')).toBe(true);
+      expect(isProtectedAuthUrl('https://www.youtube.com/')).toBe(false);
+      expect(isProtectedAuthUrl('http://localhost:3000/login')).toBe(false);
+
+      expect(isOAuthPopupUrl('https://accounts.google.com/o/oauth2/v2/auth')).toBe(true);
+      expect(isOAuthPopupUrl('https://app.example.com/login/oauth/authorize')).toBe(true);
+      expect(isOAuthPopupUrl('https://example.com/docs')).toBe(false);
+
+      const reduced = buildReducedChromeUserAgent('156.0.8078.109', 'win32');
+      expect(reduced).toContain('Chrome/156.0.0.0');
+      expect(reduced).not.toMatch(/Electron\//i);
+
+      const hints = buildChromeClientHintsHeaders('156.0.8078.109', 'win32');
+      expect(hints.secChUa).toContain('"Google Chrome";v="156"');
+      expect(hints.secChUa).toContain('"Chromium";v="156"');
+      expect(hints.secChUaFullVersionList).toContain('"156.0.8078.109"');
+      expect(hints.secChUaPlatform).toBe('"Windows"');
     });
   });
 });

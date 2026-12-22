@@ -136,6 +136,28 @@ function startPrimaryServer() {
         return;
       }
 
+      if (urlPath === '/login-test') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(\`<!doctype html>
+<html>
+  <head><title>Login Test</title></head>
+  <body>
+    <form id="login-form" action="/login-ok" method="GET">
+      <input id="user" name="email" type="email" autocomplete="username" />
+      <input id="pass" name="password" type="password" autocomplete="current-password" />
+      <button id="submit-btn" type="submit">Entrar</button>
+    </form>
+  </body>
+</html>\`);
+        return;
+      }
+
+      if (urlPath === '/login-ok') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(\`<!doctype html><html><head><title>Logged In</title></head><body>OK</body></html>\`);
+        return;
+      }
+
       if (urlPath === '/') {
         res.writeHead(200, {
           'Content-Type': 'text/html; charset=utf-8',
@@ -442,6 +464,7 @@ app.whenReady().then(async () => {
   const defaultOnlyPageUrl = \`http://127.0.0.1:\${port1}/default-only-page\`;
   const ephemeralOnlyPageUrl = \`http://127.0.0.1:\${port1}/ephemeral-only-page\`;
   const downloadTestUrl = \`http://127.0.0.1:\${port1}/download-test\`;
+  const loginTestUrl = \`http://127.0.0.1:\${port1}/login-test\`;
 
   try {
     currentStage = 'wait-main-window';
@@ -549,6 +572,36 @@ app.whenReady().then(async () => {
         await new Promise((r) => setTimeout(r, 60));
       }
 
+      // Verify Start Page Favorites Drawer starts minimized with mini dock & expands/switches cleanly
+      const bmContainer = document.querySelector('[data-start-bookmarks="true"]');
+      const bmToggleBtn = document.querySelector('[data-bookmarks-toggle="true"]');
+      const bmInitiallyCollapsed = bmContainer?.getAttribute('data-bookmarks-expanded') === 'false';
+      const bmMiniDockCount = document.querySelectorAll('[data-bookmark-mini-item]').length;
+      let bmExpandedOk = false;
+      let bmPreviewCardsCount = 0;
+      let bmIconsModeOk = false;
+      let bmCollapsedBackOk = false;
+      if (bmToggleBtn && bmContainer) {
+        bmToggleBtn.click();
+        await new Promise((r) => setTimeout(r, 340));
+        bmExpandedOk = bmContainer.getAttribute('data-bookmarks-expanded') === 'true';
+        bmPreviewCardsCount = document.querySelectorAll('[data-bookmarks-grid="preview"] [data-bookmark-card]').length;
+        const iconsModeBtn = document.querySelector('[data-bookmarks-view="icons"]');
+        const previewModeBtn = document.querySelector('[data-bookmarks-view="preview"]');
+        if (iconsModeBtn) {
+          iconsModeBtn.click();
+          await new Promise((r) => setTimeout(r, 80));
+          bmIconsModeOk = document.querySelectorAll('[data-bookmarks-grid="icons"] [data-bookmark-card]').length >= 1;
+        }
+        if (previewModeBtn) {
+          previewModeBtn.click();
+          await new Promise((r) => setTimeout(r, 60));
+        }
+        bmToggleBtn.click();
+        await new Promise((r) => setTimeout(r, 340));
+        bmCollapsedBackOk = bmContainer.getAttribute('data-bookmarks-expanded') === 'false';
+      }
+
       // v2.3 Search engine switch (persisted to userData/naveasy-settings.json, verified on disk right below!)
       const initialSearchEngine = initialState.searchEngine || null;
       const switchedEngineRes = await window.naveasy.setSearchEngine('duckduckgo');
@@ -608,6 +661,15 @@ app.whenReady().then(async () => {
           restoredHeight: chromeRestoredHeight,
         },
         screensMenuCheck,
+        startBookmarksCheck: {
+          hasToggle: Boolean(bmToggleBtn),
+          initiallyCollapsed: bmInitiallyCollapsed,
+          miniDockCount: bmMiniDockCount,
+          expandedOk: bmExpandedOk,
+          previewCardsCount: bmPreviewCardsCount,
+          iconsModeOk: bmIconsModeOk,
+          collapsedBackOk: bmCollapsedBackOk,
+        },
         hasMinBtn,
         hasMaxBtn,
         hasCloseBtn,
@@ -1158,6 +1220,118 @@ app.whenReady().then(async () => {
       };
     })()\`);
 
+    // =========================================================================
+    // PHASE 5: Chrome-Style Password Manager (Auto-Save Bar, Encrypted Vault & Autofill)
+    // =========================================================================
+    currentStage = 'phase5-passwords';
+    const passwordCheck = {
+      hasTopBarPasswordsBtn: false,
+      promptBarAppeared: false,
+      savedCount: 0,
+      revealedMatches: false,
+      vaultFileExists: false,
+      vaultHasZeroPlaintext: false,
+      autofillPopulatedUser: '',
+      autofillPopulatedPass: '',
+    };
+
+    passwordCheck.hasTopBarPasswordsBtn = await win.webContents.executeJavaScript(
+      \`Boolean(document.querySelector('[data-topbar-action="passwords"]'))\`,
+    );
+
+    const pwTabState = await win.webContents.executeJavaScript(\`(async () => {
+      const st = await window.naveasy.getInitialState();
+      const vpId = st.activeViewportId || (st.viewports[0] && st.viewports[0].id);
+      await window.naveasy.navigate({ url: \${JSON.stringify(loginTestUrl)}, viewportId: vpId, sync: false });
+      return { vpId };
+    })()\`);
+
+    let loginView = null;
+    for (let i = 0; i < 30; i++) {
+      await sleep(120);
+      loginView = win.contentView.children.find(
+        (c) => c.webContents && !c.webContents.isLoading() && c.webContents.getURL().startsWith(loginTestUrl),
+      );
+      if (loginView) break;
+    }
+
+    if (loginView) {
+      await sleep(150);
+      await loginView.webContents.executeJavaScript(\`(() => {
+        const u = document.getElementById('user');
+        const p = document.getElementById('pass');
+        const btn = document.getElementById('submit-btn');
+        u.value = 'e2e@teltech.com.br';
+        u.dispatchEvent(new Event('input', { bubbles: true }));
+        p.value = 'E2eVaultSecret#2026';
+        p.dispatchEvent(new Event('input', { bubbles: true }));
+        btn.click();
+      })()\`);
+
+      for (let i = 0; i < 25; i++) {
+        await sleep(100);
+        const hasBar = await win.webContents.executeJavaScript(
+          \`Boolean(document.querySelector('[data-save-password-bar="true"]'))\`,
+        );
+        if (hasBar) {
+          passwordCheck.promptBarAppeared = true;
+          break;
+        }
+      }
+
+      if (passwordCheck.promptBarAppeared) {
+        await win.webContents.executeJavaScript(\`(() => {
+          const saveBtn = document.querySelector('[data-password-prompt-action="save"]');
+          if (saveBtn) saveBtn.click();
+        })()\`);
+        await sleep(250);
+      }
+
+      const vaultCheck = await win.webContents.executeJavaScript(\`(async () => {
+        const vault = await window.naveasy.getPasswordVault();
+        const item = vault.items.find((i) => i.username === 'e2e@teltech.com.br');
+        const secret = item ? await window.naveasy.revealPassword(item.id) : null;
+        return {
+          count: vault.items.length,
+          id: item ? item.id : null,
+          revealedMatches: Boolean(secret && secret.password === 'E2eVaultSecret#2026'),
+        };
+      })()\`);
+
+      passwordCheck.savedCount = vaultCheck.count;
+      passwordCheck.revealedMatches = vaultCheck.revealedMatches;
+
+      const vaultDiskPath = path.join(USER_DATA, 'naveasy-passwords.json');
+      if (fs.existsSync(vaultDiskPath)) {
+        passwordCheck.vaultFileExists = true;
+        const rawVault = fs.readFileSync(vaultDiskPath, 'utf8');
+        passwordCheck.vaultHasZeroPlaintext = !rawVault.includes('E2eVaultSecret#2026');
+      }
+
+      if (vaultCheck.id && pwTabState.vpId) {
+        await win.webContents.executeJavaScript(\`window.naveasy.navigate({ url: \${JSON.stringify(loginTestUrl)}, viewportId: \${JSON.stringify(pwTabState.vpId)}, sync: false })\`);
+        let refillView = null;
+        for (let i = 0; i < 30; i++) {
+          await sleep(120);
+          refillView = win.contentView.children.find(
+            (c) => c.webContents && !c.webContents.isLoading() && c.webContents.getURL().startsWith(loginTestUrl),
+          );
+          if (refillView) break;
+        }
+        if (refillView) {
+          await sleep(180);
+          await win.webContents.executeJavaScript(\`window.naveasy.fillPasswordInViewport(\${JSON.stringify(vaultCheck.id)}, \${JSON.stringify(pwTabState.vpId)})\`);
+          await sleep(220);
+          const filledVals = await refillView.webContents.executeJavaScript(\`(() => ({
+            u: document.getElementById('user')?.value || '',
+            p: document.getElementById('pass')?.value || '',
+          }))()\`);
+          passwordCheck.autofillPopulatedUser = filledVals.u;
+          passwordCheck.autofillPopulatedPass = filledVals.p;
+        }
+      }
+    }
+
     const mocksFilePath = path.join(USER_DATA, 'naveasy-mocks.json');
     let persistedMockCount = 0;
     if (fs.existsSync(mocksFilePath)) {
@@ -1176,6 +1350,7 @@ app.whenReady().then(async () => {
       persistedSearchEngine,
       historyDiskCheck,
       downloadCheck,
+      passwordCheck,
       bootInfo,
       fluidProbe,
       mobileCreateInfo,
@@ -1371,6 +1546,10 @@ app.whenReady().then(async () => {
     if (!bootInfo.hasStartSearchForm || !bootInfo.hasStartSearchInput) {
       failures.push('Start Page Web Search Box missing ([data-start-search-form]/[data-start-search-input])');
     }
+    const sbm = bootInfo.startBookmarksCheck || {};
+    if (!sbm.hasToggle || !sbm.initiallyCollapsed || sbm.miniDockCount < 1 || !sbm.expandedOk || sbm.previewCardsCount < 1 || !sbm.iconsModeOk || !sbm.collapsedBackOk) {
+      failures.push(\`Start Page minimized/expandable bookmarks drawer check failed: \${JSON.stringify(sbm)}\`);
+    }
     if (!bootInfo.hasHistoryActionBtn || !bootInfo.hasDownloadsActionBtn) {
       failures.push('TopBar History or Downloads button missing ([data-topbar-action="history"|"downloads"])');
     }
@@ -1431,6 +1610,18 @@ app.whenReady().then(async () => {
       !downloadCheck.clearedAfterClearDownloads
     ) {
       failures.push(\`Real Download Manager (will-download) verification failed: \${JSON.stringify(downloadCheck)}\`);
+    }
+    if (
+      !passwordCheck.hasTopBarPasswordsBtn ||
+      !passwordCheck.promptBarAppeared ||
+      passwordCheck.savedCount < 1 ||
+      !passwordCheck.revealedMatches ||
+      !passwordCheck.vaultFileExists ||
+      !passwordCheck.vaultHasZeroPlaintext ||
+      passwordCheck.autofillPopulatedUser !== 'e2e@teltech.com.br' ||
+      passwordCheck.autofillPopulatedPass !== 'E2eVaultSecret#2026'
+    ) {
+      failures.push(\`Chrome-style Password Manager E2E verification failed: \${JSON.stringify(passwordCheck)}\`);
     }
 
     fs.writeFileSync(

@@ -16,11 +16,15 @@ import {
   type IpcMainInvokeEvent,
 } from 'electron';
 import {
+  buildChromeClientHintsHeaders,
   buildNativeDesktopUserAgent,
+  buildReducedChromeUserAgent,
   buildSearchUrl,
   IPC_CHANNELS,
   isAllowedNavigationUrl,
+  isProtectedAuthUrl,
   validateBookmarkInput,
+  validateCreatePasswordInput,
   validateCreateTabInput,
   validateCreateViewportInput,
   validateHistoryQuery,
@@ -34,6 +38,9 @@ import {
   validateNavigationUrl,
   validateNetworkConditionPreset,
   validateOmniboxQuery,
+  validatePasswordImportCsvInput,
+  validatePasswordPromptResolution,
+  validatePasswordSettingsPatch,
   validatePreferencesPatch,
   validateProfileInput,
   validateProxyConfig,
@@ -47,6 +54,7 @@ import {
   validateSearchEngineId,
   validateSecurityExportInput,
   validateSetCookieInput,
+  validateUpdatePasswordInput,
   validateViewportBounds,
   validateWebStorageKind,
   validateWebStorageRemoveInput,
@@ -62,7 +70,6 @@ import {
   type AppSettings,
   type AppStateSnapshot,
   type AppTheme,
-  type BookmarkItem,
   type DownloadItem,
   type DownloadState,
   type ExportResult,
@@ -84,6 +91,7 @@ import {
   shouldEnableAutoUpdater,
   type ElectronAutoUpdaterLike,
 } from './autoUpdater';
+import { BookmarkStore, type BookmarkFetchResponse } from './bookmarkStore';
 import { CdpNetworkManager } from './cdpNetwork';
 import { LocalLanRelayServer } from './localRelay';
 import { MockEngine } from './mockEngine';
@@ -110,6 +118,10 @@ import {
   PreferencesStore,
   shouldShowStartupSplash,
 } from './preferencesStore';
+import {
+  generateStrongPassword,
+  PasswordManager,
+} from './passwordManager';
 import { decodeJwtSafe } from './securityAuditor';
 import {
   HistoryStore,
@@ -145,7 +157,9 @@ let initialViewportReady: Promise<void> | null = null;
 let bookmarksStore: BookmarkStore | null = null;
 let settingsStore: SettingsStore | null = null;
 let historyStore: HistoryStore | null = null;
+let passwordManager: PasswordManager | null = null;
 let downloadManager: DownloadManager | null = null;
+const configuredAuthSessions = new WeakSet<SessionLike>();
 let webAppManager: WebAppManager | null = null;
 let remoteManager: RemoteManager | null = null;
 let win32InputController: Win32InputController | null = null;
@@ -163,128 +177,168 @@ let towerDisposePromise: Promise<void> | null = null;
 let quittingForUpdateInstall = false;
 let cachedRemoteDisplays: RemoteDisplayInfo[] = [];
 const openWebAppWindows = new Map<string, BrowserWindow>();
+const bookmarkThumbTimers = new Map<string, ReturnType<typeof setTimeout>>();
+let bookmarkWarmupTimer: ReturnType<typeof setTimeout> | null = null;
 let cleanupListeners: Array<() => void> = [];
 
 const INITIAL_VIEWPORT_WAIT_MS = 3000;
 const SPLASH_WATCHDOG_MS = 5800;
 const SPLASH_SHOW_TIMEOUT_MS = 700;
 const REPLAY_MAX_BODY_BYTES = 64 * 1024;
-const MAX_BOOKMARKS = 64;
 const OMNIBOX_SUGGEST_TIMEOUT_MS = 1200;
 const DOWNLOAD_PROGRESS_THROTTLE_MS = 150;
+const BOOKMARK_THUMB_CAPTURE_DELAY_MS = 1100;
+const BOOKMARK_WARMUP_DELAY_MS = 950;
 
-const DEFAULT_BOOKMARKS: BookmarkItem[] = [
-  {
-    id: 'bm-localhost-3000',
-    label: 'Localhost :3000',
-    url: 'http://localhost:3000/',
-    desc: 'Next.js / Node dev server',
-  },
-  {
-    id: 'bm-localhost-5173',
-    label: 'Vite :5173',
-    url: 'http://localhost:5173/',
-    desc: 'Vite / React dev server',
-  },
-  {
-    id: 'bm-example',
-    label: 'Example.com',
-    url: 'https://example.com/',
-    desc: 'Teste HTTPS & headers',
-  },
-  {
-    id: 'bm-httpbin',
-    label: 'HTTPBin JSON',
-    url: 'https://httpbin.org/get',
-    desc: 'Inspeção de APIs & headers',
-  },
-];
-
-class BookmarkStore {
-  private items: BookmarkItem[] = [];
-  private readonly filePath: string;
-
-  constructor(filePath: string) {
-    this.filePath = filePath;
-    this.load();
+function clearBookmarkPreviewTimers(): void {
+  for (const timer of bookmarkThumbTimers.values()) {
+    clearTimeout(timer);
   }
+  bookmarkThumbTimers.clear();
+  if (bookmarkWarmupTimer) {
+    clearTimeout(bookmarkWarmupTimer);
+    bookmarkWarmupTimer = null;
+  }
+}
 
-  private load(): void {
-    try {
-      if (!fs.existsSync(this.filePath)) {
-        this.items = DEFAULT_BOOKMARKS.map((b) => ({ ...b }));
-        this.save();
-        return;
+async function fetchBookmarkAssetWithLimit(
+  url: string,
+  timeoutMs: number,
+  maxBytes: number,
+): Promise<BookmarkFetchResponse | null> {
+  if (!isAllowedNavigationUrl(url)) return null;
+  const sm = ensureSessionManager();
+  const defaultProfile =
+    sm.listProfiles().find((p) => p.isDefault && p.kind === 'persist') ??
+    sm.listProfiles().find((p) => p.kind === 'persist');
+  const ses = await sm.ensureSessionReady(defaultProfile?.id ?? 'default');
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  timer.unref();
+  try {
+    const fetchImpl =
+      typeof ses.fetch === 'function' ? ses.fetch.bind(ses) : globalThis.fetch;
+    const res = await fetchImpl(url, {
+      method: 'GET',
+      redirect: 'follow',
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const finalUrl = res.url || url;
+    if (!isAllowedNavigationUrl(finalUrl)) return null;
+    const contentType = res.headers.get('content-type') ?? '';
+    const isHtml = contentType.toLowerCase().includes('html');
+
+    // Stream chunks up to maxBytes so HTML head discovery never downloads multi-MB pages
+    const reader = res.body?.getReader?.();
+    if (reader) {
+      const chunks: Buffer[] = [];
+      let total = 0;
+      try {
+        while (total < maxBytes) {
+          const { done, value } = await reader.read();
+          if (done || !value) break;
+          const remaining = maxBytes - total;
+          if (value.byteLength > remaining) {
+            if (!isHtml) {
+              // Binary icon exceeds cap -> abort rather than corrupting image bytes
+              await reader.cancel().catch(() => {});
+              return null;
+            }
+            chunks.push(Buffer.from(value.buffer, value.byteOffset, remaining));
+            total += remaining;
+            await reader.cancel().catch(() => {});
+            break;
+          }
+          chunks.push(
+            Buffer.from(value.buffer, value.byteOffset, value.byteLength),
+          );
+          total += value.byteLength;
+        }
+      } finally {
+        reader.releaseLock();
       }
-      const raw = fs.readFileSync(this.filePath, 'utf8');
-      const parsed: unknown = JSON.parse(raw);
-      if (!Array.isArray(parsed)) {
-        this.items = DEFAULT_BOOKMARKS.map((b) => ({ ...b }));
-        return;
-      }
-      const loaded: BookmarkItem[] = [];
-      for (const item of parsed) {
-        if (!item || typeof item !== 'object') continue;
-        const rec = item as Partial<BookmarkItem>;
-        if (typeof rec.id !== 'string' || typeof rec.label !== 'string') continue;
-        const urlCheck = validateNavigationUrl(rec.url, {
-          allowBareLocalhost: true,
-          allowBareDomains: true,
-        });
-        if (!urlCheck.ok) continue;
-        loaded.push({
-          id: rec.id,
-          label: rec.label.slice(0, 64),
-          url: urlCheck.value,
-          ...(typeof rec.desc === 'string' && rec.desc.trim()
-            ? { desc: rec.desc.trim().slice(0, 120) }
-            : {}),
-        });
-      }
-      this.items = loaded;
-    } catch {
-      this.items = DEFAULT_BOOKMARKS.map((b) => ({ ...b }));
+      if (total === 0) return null;
+      return {
+        buffer: Buffer.concat(chunks, total),
+        contentType,
+        finalUrl,
+      };
     }
-  }
 
-  private save(): void {
-    try {
-      const dir = path.dirname(this.filePath);
-      if (!fs.existsSync(dir)) {
-        fs.mkdirSync(dir, { recursive: true });
-      }
-      fs.writeFileSync(this.filePath, JSON.stringify(this.items, null, 2), 'utf8');
-    } catch (err) {
-      console.error('[NavEasy] Failed to persist bookmarks:', err);
+    const arr = await res.arrayBuffer();
+    if (arr.byteLength === 0) return null;
+    if (arr.byteLength > maxBytes) {
+      if (!isHtml) return null;
+      return {
+        buffer: Buffer.from(arr, 0, maxBytes),
+        contentType,
+        finalUrl,
+      };
     }
-  }
-
-  list(): BookmarkItem[] {
-    return this.items.map((b) => ({ ...b }));
-  }
-
-  add(input: { label: string; url: string; desc?: string }): BookmarkItem {
-    if (this.items.length >= MAX_BOOKMARKS) {
-      throw new Error(`Maximum number of bookmarks (${MAX_BOOKMARKS}) reached`);
-    }
-    const created: BookmarkItem = {
-      id: `bm-${crypto.randomBytes(4).toString('hex')}`,
-      label: input.label,
-      url: input.url,
-      ...(input.desc ? { desc: input.desc } : {}),
+    return {
+      buffer: Buffer.from(arr),
+      contentType,
+      finalUrl,
     };
-    this.items.push(created);
-    this.save();
-    return { ...created };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
   }
+}
 
-  remove(id: string): boolean {
-    const idx = this.items.findIndex((b) => b.id === id);
-    if (idx === -1) return false;
-    this.items.splice(idx, 1);
-    this.save();
-    return true;
+function normalizeBookmarkFaviconToPng(
+  raw: Buffer,
+): { png: Buffer; sourceWidth: number; sourceHeight: number } | null {
+  try {
+    const img = nativeImage.createFromBuffer(raw);
+    if (img.isEmpty()) return null;
+    const { width, height } = img.getSize();
+    if (width <= 0 || height <= 0) return null;
+
+    let out = img;
+    if (width > 64 || height > 64) {
+      out = img.resize(
+        width >= height
+          ? { width: 64, quality: 'best' }
+          : { height: 64, quality: 'best' },
+      );
+    }
+    const png = out.toPNG();
+    if (png.length < 16) return null;
+    return { png, sourceWidth: width, sourceHeight: height };
+  } catch {
+    return null;
   }
+}
+
+function scheduleBookmarkThumbnailCapture(
+  bookmarkId: string,
+  viewportId: string,
+  expectedUrl: string,
+  delayMs = BOOKMARK_THUMB_CAPTURE_DELAY_MS,
+): void {
+  const prev = bookmarkThumbTimers.get(bookmarkId);
+  if (prev) clearTimeout(prev);
+
+  const timer = setTimeout(() => {
+    bookmarkThumbTimers.delete(bookmarkId);
+    if (!bookmarksStore || !viewportManager) return;
+    if (!bookmarksStore.get(bookmarkId)) return;
+    void viewportManager
+      .captureViewportThumbnail(viewportId, expectedUrl)
+      .then((jpeg) => {
+        if (jpeg && bookmarksStore) {
+          bookmarksStore.setThumbnailJpeg(bookmarkId, jpeg);
+        }
+      })
+      .catch(() => {
+        // Ignore transient capture errors
+      });
+  }, delayMs);
+  timer.unref();
+  bookmarkThumbTimers.set(bookmarkId, timer);
 }
 
 class SettingsStore {
@@ -929,6 +983,146 @@ function ensureSessionManager(): SessionManager {
   return sessionManager;
 }
 
+function ensurePasswordManager(): PasswordManager {
+  if (!passwordManager) {
+    const userDataDir = app.getPath('userData');
+    passwordManager = new PasswordManager({
+      storagePath: path.join(userDataDir, 'naveasy-passwords.json'),
+      fallbackKeyPath: path.join(userDataDir, '.naveasy-vault.key'),
+      isPersistentProfile: (profileId) =>
+        ensureSessionManager().getProfile(profileId)?.kind === 'persist',
+    });
+  }
+  return passwordManager;
+}
+
+const DEFAULT_ACCEPT_LANGUAGES = 'pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7';
+
+function setHeaderCaseInsensitive(
+  headers: Record<string, string>,
+  name: string,
+  value: string,
+): void {
+  const target = name.toLowerCase();
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() === target) {
+      delete headers[key];
+    }
+  }
+  headers[name] = value;
+}
+
+function getHeaderCaseInsensitive(
+  headers: Record<string, string>,
+  name: string,
+): string | undefined {
+  const target = name.toLowerCase();
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() === target) return v;
+  }
+  return undefined;
+}
+
+/**
+ * Configures native Chrome User-Agent, Accept-Language, and coherent Sec-CH-UA
+ * Client Hints on an isolated session so Google / Microsoft / Apple login flows
+ * never fail due to Electron/Chromium Client Hints mismatches.
+ */
+function configureSessionAuthCompatibility(
+  ses: SessionLike,
+  nativeDesktopUa: string,
+): void {
+  ses.setUserAgent?.(nativeDesktopUa, DEFAULT_ACCEPT_LANGUAGES);
+  if (configuredAuthSessions.has(ses)) return;
+  configuredAuthSessions.add(ses);
+
+  if (!ses.webRequest || typeof ses.webRequest.onBeforeSendHeaders !== 'function') {
+    return;
+  }
+
+  const clientHints = buildChromeClientHintsHeaders(
+    process.versions.chrome,
+    process.platform,
+  );
+  const reducedAuthUa = buildReducedChromeUserAgent(
+    process.versions.chrome,
+    process.platform,
+  );
+
+  ses.webRequest.onBeforeSendHeaders((details, callback) => {
+    const headers = { ...details.requestHeaders };
+    const existingUa = getHeaderCaseInsensitive(headers, 'User-Agent') ?? '';
+    const isMobileEmulated = /iPhone|iPad|Mobile Safari/i.test(existingUa);
+
+    if (!isMobileEmulated) {
+      if (getHeaderCaseInsensitive(headers, 'Sec-CH-UA') !== undefined) {
+        setHeaderCaseInsensitive(headers, 'Sec-CH-UA', clientHints.secChUa);
+      }
+      if (
+        getHeaderCaseInsensitive(headers, 'Sec-CH-UA-Full-Version-List') !==
+        undefined
+      ) {
+        setHeaderCaseInsensitive(
+          headers,
+          'Sec-CH-UA-Full-Version-List',
+          clientHints.secChUaFullVersionList,
+        );
+      }
+
+      if (isProtectedAuthUrl(details.url)) {
+        setHeaderCaseInsensitive(headers, 'User-Agent', reducedAuthUa);
+        setHeaderCaseInsensitive(headers, 'Sec-CH-UA', clientHints.secChUa);
+        setHeaderCaseInsensitive(
+          headers,
+          'Sec-CH-UA-Platform',
+          clientHints.secChUaPlatform,
+        );
+        setHeaderCaseInsensitive(
+          headers,
+          'Sec-CH-UA-Mobile',
+          clientHints.secChUaMobile,
+        );
+        const existingLang = getHeaderCaseInsensitive(
+          headers,
+          'Accept-Language',
+        );
+        if (!existingLang || !existingLang.includes(',')) {
+          setHeaderCaseInsensitive(
+            headers,
+            'Accept-Language',
+            DEFAULT_ACCEPT_LANGUAGES,
+          );
+        }
+      }
+    }
+
+    callback({ requestHeaders: headers });
+  });
+}
+
+function resolveAutofillPreloadPath(): string | undefined {
+  const candidate = path.join(__dirname, '../preload/autofill.js');
+  return fs.existsSync(candidate) ? candidate : undefined;
+}
+
+function resolveAutofillSenderContext(
+  sender: Electron.WebContents,
+): { viewportId: string; profileId: string } | null {
+  const vpCtx = viewportManager?.resolveWebContentsContext(sender);
+  if (vpCtx) return vpCtx;
+
+  const wam = ensureWebAppManager();
+  for (const [appId, win] of openWebAppWindows.entries()) {
+    if (win && !win.isDestroyed() && win.webContents === sender) {
+      const meta = wam.get(appId);
+      const pid =
+        meta?.profileId ?? ensureSessionManager().getActiveProfileId();
+      return { viewportId: `webapp:${appId}`, profileId: pid };
+    }
+  }
+  return null;
+}
+
 function ensureWebAppManager(): WebAppManager {
   if (!webAppManager) {
     const userDataDir = app.getPath('userData');
@@ -1021,7 +1215,8 @@ async function openWebAppWindow(webApp: InstalledWebApp): Promise<BrowserWindow>
     app.userAgentFallback,
     process.versions.chrome,
   );
-  ses.setUserAgent?.(nativeDesktopUa);
+  configureSessionAuthCompatibility(ses, nativeDesktopUa);
+  const autofillPreload = resolveAutofillPreloadPath();
 
   const initialTheme = ensurePreferencesStore().get().theme;
   let winIcon: Electron.NativeImage | undefined;
@@ -1041,6 +1236,7 @@ async function openWebAppWindow(webApp: InstalledWebApp): Promise<BrowserWindow>
     ...(winIcon ? { icon: winIcon } : {}),
     webPreferences: {
       session: ses as Electron.Session,
+      ...(autofillPreload ? { preload: autofillPreload } : {}),
       sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,
@@ -1548,6 +1744,7 @@ function registerIpcHandlers(): void {
       installedApps: ensureWebAppManager().list(),
       remoteState: ensureRemoteManager().getPublicState(),
       updateState: ensureAppUpdateManager().getState(),
+      passwords: ensurePasswordManager().getVaultSnapshot(),
       searchEngine: settingsStore?.getSearchEngine() ?? 'google',
       history:
         historyStore?.list({
@@ -1879,6 +2076,7 @@ function registerIpcHandlers(): void {
     const profileId = unwrapValidation(validateId(rawProfileId, 'profileId'));
     const res = await sessionManager.deleteProfile(profileId);
     historyStore?.clearProfile(profileId);
+    passwordManager?.deleteProfilePasswords(profileId);
     const fallbackProfile = sessionManager.getActiveProfile();
     await viewportManager.migrateViewportsFromProfile(
       profileId,
@@ -2411,12 +2609,36 @@ function registerIpcHandlers(): void {
     const input = unwrapValidation(validateBookmarkInput(rawInput));
     const created = bookmarksStore.add(input);
     sendToRenderer(IPC_CHANNELS.EVENT_BOOKMARKS_CHANGED, bookmarksStore.list());
+
+    // Enrich favicon & live page preview asynchronously so IPC stays instant
+    void bookmarksStore
+      .enrichBookmarkFavicon(created.id, {
+        preferredFaviconUrl: input.faviconUrl,
+      })
+      .catch(() => {});
+
+    if (input.sourceViewportId && viewportManager) {
+      void viewportManager
+        .captureViewportThumbnail(input.sourceViewportId)
+        .then((jpeg) => {
+          if (jpeg && bookmarksStore) {
+            bookmarksStore.setThumbnailJpeg(created.id, jpeg);
+          }
+        })
+        .catch(() => {});
+    }
+
     return created;
   });
 
   handle(IPC_CHANNELS.BOOKMARKS_REMOVE, (rawId: unknown) => {
     if (!bookmarksStore) throw new Error('BookmarkStore not initialized');
     const id = unwrapValidation(validateId(rawId, 'id'));
+    const pendingThumb = bookmarkThumbTimers.get(id);
+    if (pendingThumb) {
+      clearTimeout(pendingThumb);
+      bookmarkThumbTimers.delete(id);
+    }
     const removed = bookmarksStore.remove(id);
     if (removed) {
       sendToRenderer(
@@ -3354,11 +3576,280 @@ function registerIpcHandlers(): void {
     return ensureTowerServiceManager().uninstallHooks();
   });
 
+  // Password Manager (Encrypted Vault, Auto-Save Prompt & Autofill)
+  handle(IPC_CHANNELS.PASSWORDS_GET_VAULT, (rawProfileId?: unknown) => {
+    const pid =
+      rawProfileId !== undefined && rawProfileId !== null && rawProfileId !== ''
+        ? unwrapValidation(validateId(rawProfileId, 'profileId'))
+        : undefined;
+    return ensurePasswordManager().getVaultSnapshot(pid);
+  });
+
+  handle(IPC_CHANNELS.PASSWORDS_ADD, (rawInput: unknown) => {
+    const input = unwrapValidation(validateCreatePasswordInput(rawInput));
+    const profileId =
+      input.profileId ?? ensureSessionManager().getActiveProfileId();
+    return ensurePasswordManager().addOrUpdateCredential({
+      ...input,
+      profileId,
+    });
+  });
+
+  handle(IPC_CHANNELS.PASSWORDS_UPDATE, (rawInput: unknown) => {
+    const input = unwrapValidation(validateUpdatePasswordInput(rawInput));
+    return ensurePasswordManager().updateCredential(input);
+  });
+
+  handle(IPC_CHANNELS.PASSWORDS_REMOVE, (rawId: unknown) => {
+    const id = unwrapValidation(validateId(rawId, 'id'));
+    return { ok: ensurePasswordManager().removeCredential(id) };
+  });
+
+  handle(IPC_CHANNELS.PASSWORDS_REVEAL, (rawId: unknown) => {
+    const id = unwrapValidation(validateId(rawId, 'id'));
+    return ensurePasswordManager().revealCredential(id);
+  });
+
+  handle(IPC_CHANNELS.PASSWORDS_COPY, (rawId: unknown) => {
+    const id = unwrapValidation(validateId(rawId, 'id'));
+    const secret = ensurePasswordManager().revealCredential(id);
+    if (!secret) return { ok: false };
+    clipboard.writeText(secret.password);
+    return { ok: true };
+  });
+
+  handle(IPC_CHANNELS.PASSWORDS_FILL_IN_VIEWPORT, (rawPayload: unknown) => {
+    if (
+      typeof rawPayload !== 'object' ||
+      rawPayload === null ||
+      Array.isArray(rawPayload)
+    ) {
+      throw new Error('Invalid fillPasswordInViewport payload');
+    }
+    const rec = rawPayload as Record<string, unknown>;
+    const credentialId = unwrapValidation(
+      validateId(rec.credentialId, 'credentialId'),
+    );
+    const targetVpId =
+      rec.viewportId !== undefined && rec.viewportId !== null
+        ? unwrapValidation(validateId(rec.viewportId, 'viewportId'))
+        : viewportManager?.getActiveViewportId();
+    if (!targetVpId || !viewportManager) {
+      return { ok: false, error: 'Nenhuma tela ativa disponível.' };
+    }
+    const vp = viewportManager.getViewport(targetVpId);
+    if (!vp || !vp.url) {
+      return { ok: false, error: 'Abra o site de login antes de preencher.' };
+    }
+    const secret = ensurePasswordManager().getCredentialForAutofill(
+      credentialId,
+      vp.profileId,
+      vp.url,
+    );
+    if (!secret) {
+      return {
+        ok: false,
+        error:
+          'Esta senha pertence a outro domínio ou perfil. Abra o site correspondente para preencher.',
+      };
+    }
+    const filled = viewportManager.fillCredentialInViewport(
+      targetVpId,
+      secret.username,
+      secret.password,
+    );
+    return filled
+      ? { ok: true }
+      : { ok: false, error: 'Não foi possível enviar o preenchimento para a aba.' };
+  });
+
+  handle(IPC_CHANNELS.PASSWORDS_ADD_NEVER_SAVE, (rawPayload: unknown) => {
+    if (
+      typeof rawPayload !== 'object' ||
+      rawPayload === null ||
+      Array.isArray(rawPayload)
+    ) {
+      throw new Error('Invalid addNeverSaveSite payload');
+    }
+    const rec = rawPayload as Record<string, unknown>;
+    const url = unwrapValidation(
+      validateNavigationUrl(rec.url, {
+        allowBareLocalhost: true,
+        allowBareDomains: true,
+      }),
+    );
+    const profileId =
+      rec.profileId !== undefined && rec.profileId !== null
+        ? unwrapValidation(validateId(rec.profileId, 'profileId'))
+        : ensureSessionManager().getActiveProfileId();
+    const added = ensurePasswordManager().addNeverSaveOrigin(profileId, url);
+    return { ok: Boolean(added) };
+  });
+
+  handle(IPC_CHANNELS.PASSWORDS_REMOVE_NEVER_SAVE, (rawId: unknown) => {
+    const id = unwrapValidation(validateId(rawId, 'id'));
+    return { ok: ensurePasswordManager().removeNeverSaveSite(id) };
+  });
+
+  handle(IPC_CHANNELS.PASSWORDS_UPDATE_SETTINGS, (rawPatch: unknown) => {
+    const patch = unwrapValidation(validatePasswordSettingsPatch(rawPatch));
+    return ensurePasswordManager().updateSettings(patch);
+  });
+
+  handle(IPC_CHANNELS.PASSWORDS_PROMPT_RESOLVE, (rawPayload: unknown) => {
+    const payload = unwrapValidation(
+      validatePasswordPromptResolution(rawPayload),
+    );
+    return ensurePasswordManager().resolvePrompt(payload);
+  });
+
+  handle(IPC_CHANNELS.PASSWORDS_IMPORT_CSV, (rawPayload: unknown) => {
+    const payload = unwrapValidation(validatePasswordImportCsvInput(rawPayload));
+    const profileId =
+      payload.profileId ?? ensureSessionManager().getActiveProfileId();
+    return ensurePasswordManager().importChromeCsv(payload.csvText, profileId);
+  });
+
+  handle(
+    IPC_CHANNELS.PASSWORDS_EXPORT_CSV,
+    async (rawProfileId?: unknown): Promise<ExportResult> => {
+      if (!mainWindow || mainWindow.isDestroyed()) {
+        return { ok: false, error: 'Main window unavailable' };
+      }
+      const profileId =
+        rawProfileId !== undefined && rawProfileId !== null && rawProfileId !== ''
+          ? unwrapValidation(validateId(rawProfileId, 'profileId'))
+          : undefined;
+      const csv = ensurePasswordManager().exportChromeCsv(profileId);
+      const stamp = new Date().toISOString().slice(0, 10);
+      const dialogRes = await dialog.showSaveDialog(mainWindow, {
+        title: 'Exportar senhas salvas (CSV) — NavEasy',
+        defaultPath: `naveasy-senhas-${stamp}.csv`,
+        filters: [{ name: 'CSV (Chrome Compatible)', extensions: ['csv'] }],
+      });
+      if (dialogRes.canceled || !dialogRes.filePath) {
+        return { ok: false, canceled: true };
+      }
+      try {
+        await fsp.writeFile(dialogRes.filePath, csv, 'utf8');
+        return { ok: true, savedPath: dialogRes.filePath };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    },
+  );
+
+  handle(IPC_CHANNELS.PASSWORDS_GENERATE, (rawLength?: unknown) => {
+    const len =
+      typeof rawLength === 'number' && Number.isFinite(rawLength)
+        ? rawLength
+        : 16;
+    return generateStrongPassword(len);
+  });
+
+  // Internal Sandboxed Viewport Autofill Handlers (strictly verified against managed WebContentsView/WebApp)
+  ipcMain.removeHandler(IPC_CHANNELS.PASSWORD_INTERNAL_QUERY);
+  ipcMain.handle(IPC_CHANNELS.PASSWORD_INTERNAL_QUERY, (event) => {
+    const ctx = resolveAutofillSenderContext(event.sender);
+    if (!ctx) return [];
+    const frameUrl = event.senderFrame?.url || event.sender.getURL() || '';
+    if (!isAllowedNavigationUrl(frameUrl)) return [];
+    return ensurePasswordManager().querySuggestionsForOrigin(
+      ctx.profileId,
+      frameUrl,
+    );
+  });
+
+  ipcMain.removeHandler(IPC_CHANNELS.PASSWORD_INTERNAL_FILL);
+  ipcMain.handle(
+    IPC_CHANNELS.PASSWORD_INTERNAL_FILL,
+    (event, rawPayload: unknown) => {
+      const ctx = resolveAutofillSenderContext(event.sender);
+      if (!ctx) return null;
+      if (!rawPayload || typeof rawPayload !== 'object') return null;
+      const cidCheck = validateId(
+        (rawPayload as Record<string, unknown>).credentialId,
+        'credentialId',
+      );
+      if (!cidCheck.ok) return null;
+      const frameUrl = event.senderFrame?.url || event.sender.getURL() || '';
+      if (!isAllowedNavigationUrl(frameUrl)) return null;
+      const secret = ensurePasswordManager().getCredentialForAutofill(
+        cidCheck.value,
+        ctx.profileId,
+        frameUrl,
+      );
+      if (!secret) return null;
+      return { username: secret.username, password: secret.password };
+    },
+  );
+
+  const onInternalUsernameHint = (
+    event: Electron.IpcMainEvent,
+    rawPayload: unknown,
+  ): void => {
+    const ctx = resolveAutofillSenderContext(event.sender);
+    if (!ctx || !rawPayload || typeof rawPayload !== 'object') return;
+    const rawUser = (rawPayload as Record<string, unknown>).username;
+    if (typeof rawUser !== 'string' || !rawUser.trim()) return;
+    const frameUrl = event.senderFrame?.url || event.sender.getURL() || '';
+    if (!isAllowedNavigationUrl(frameUrl)) return;
+    ensurePasswordManager().recordUsernameHint(
+      ctx.viewportId,
+      frameUrl,
+      rawUser,
+    );
+  };
+
+  const onInternalCapture = (
+    event: Electron.IpcMainEvent,
+    rawPayload: unknown,
+  ): void => {
+    const ctx = resolveAutofillSenderContext(event.sender);
+    if (!ctx || !rawPayload || typeof rawPayload !== 'object') return;
+    const rec = rawPayload as Record<string, unknown>;
+    const rawPass = rec.password;
+    const rawUser = typeof rec.username === 'string' ? rec.username : '';
+    const rawTitle = typeof rec.title === 'string' ? rec.title : '';
+    if (typeof rawPass !== 'string' || !rawPass || rawPass.length > 1024) {
+      return;
+    }
+    const frameUrl = event.senderFrame?.url || event.sender.getURL() || '';
+    if (!isAllowedNavigationUrl(frameUrl)) return;
+    ensurePasswordManager().handleCapturedSubmission({
+      viewportId: ctx.viewportId,
+      profileId: ctx.profileId,
+      url: frameUrl,
+      title: rawTitle,
+      username: rawUser,
+      password: rawPass,
+    });
+  };
+
+  ipcMain.on(
+    IPC_CHANNELS.PASSWORD_INTERNAL_USERNAME_HINT,
+    onInternalUsernameHint,
+  );
+  ipcMain.on(IPC_CHANNELS.PASSWORD_INTERNAL_CAPTURE, onInternalCapture);
+
   cleanupListeners.push(() => {
     ipcMain.removeListener(
       IPC_CHANNELS.REMOTE_INJECT_INPUT_FAST,
       onFastRemoteInput,
     );
+    ipcMain.removeListener(
+      IPC_CHANNELS.PASSWORD_INTERNAL_USERNAME_HINT,
+      onInternalUsernameHint,
+    );
+    ipcMain.removeListener(
+      IPC_CHANNELS.PASSWORD_INTERNAL_CAPTURE,
+      onInternalCapture,
+    );
+    ipcMain.removeHandler(IPC_CHANNELS.PASSWORD_INTERNAL_QUERY);
+    ipcMain.removeHandler(IPC_CHANNELS.PASSWORD_INTERNAL_FILL);
     for (const ch of registeredChannels) {
       ipcMain.removeHandler(ch);
     }
@@ -3416,11 +3907,13 @@ function disposeManagers(): void {
   void disposeTowerServiceManager();
 
   initialViewportReady = null;
+  clearBookmarkPreviewTimers();
   mockEngine = null;
   sessionManager = null;
   bookmarksStore = null;
   settingsStore = null;
   historyStore = null;
+  passwordManager = null;
 }
 
 async function createMainWindow(options?: {
@@ -3549,7 +4042,17 @@ async function createMainWindow(options?: {
   sessionManager = ensureSessionManager();
   mockEngine = new MockEngine({ storagePath: mocksStoragePath });
   cdpNetwork = new CdpNetworkManager({ mockEngine });
-  bookmarksStore = new BookmarkStore(bookmarksStoragePath);
+  bookmarksStore = new BookmarkStore({
+    filePath: bookmarksStoragePath,
+    previewDir: path.join(userDataDir, 'bookmark-previews'),
+    hooks: {
+      fetchUrl: fetchBookmarkAssetWithLimit,
+      normalizeFaviconToPng: normalizeBookmarkFaviconToPng,
+      onChange: (list) => {
+        sendToRenderer(IPC_CHANNELS.EVENT_BOOKMARKS_CHANGED, list);
+      },
+    },
+  });
   settingsStore = new SettingsStore(settingsStoragePath);
   historyStore = new HistoryStore(
     historyStoragePath,
@@ -3562,12 +4065,14 @@ async function createMainWindow(options?: {
   const activeRemoteManager = ensureRemoteManager();
   const activeUpdateManager = ensureAppUpdateManager();
   const activeTowerManager = ensureTowerServiceManager();
+  const activePasswordManager = ensurePasswordManager();
 
   viewportManager = new ViewportManager({
     hostWindow: mainWindow,
     sessionManager,
     cdpNetwork,
     nativeDesktopUserAgent: nativeDesktopUa,
+    autofillPreloadPath: resolveAutofillPreloadPath(),
     searchEngine: settingsStore.getSearchEngine(),
   });
 
@@ -3582,7 +4087,7 @@ async function createMainWindow(options?: {
 
   cleanupListeners.push(
     sessionManager.onSessionCreated((ses, profile) => {
-      ses.setUserAgent?.(nativeDesktopUa);
+      configureSessionAuthCompatibility(ses, nativeDesktopUa);
       downloadManager?.attachSession(ses, profile.id);
     }),
     viewportManager.onStateChange((payload) => {
@@ -3596,6 +4101,38 @@ async function createMainWindow(options?: {
           IPC_CHANNELS.EVENT_HISTORY_CHANGED,
           historyStore.list({ profileId: evt.profileId, limit: 200 }),
         );
+      }
+      if (
+        bookmarksStore &&
+        evt.favicon &&
+        sessionManager.getProfile(evt.profileId)?.kind === 'persist'
+      ) {
+        const matchedIds = bookmarksStore.findMatchingIdsByUrl(evt.url);
+        for (const bmId of matchedIds) {
+          const bm = bookmarksStore.get(bmId);
+          if (bm && (!bm.faviconDataUrl || bm.faviconUrl !== evt.favicon)) {
+            void bookmarksStore
+              .enrichBookmarkFavicon(bmId, { preferredFaviconUrl: evt.favicon })
+              .catch(() => {});
+          }
+        }
+      }
+    }),
+    viewportManager.onPageReady((evt) => {
+      if (!bookmarksStore || !sessionManager) return;
+      if (sessionManager.getProfile(evt.profileId)?.kind !== 'persist') return;
+      const matchedIds = bookmarksStore.findMatchingIdsByUrl(evt.url);
+      for (const bmId of matchedIds) {
+        const bm = bookmarksStore.get(bmId);
+        if (!bm) continue;
+        if (!bm.faviconDataUrl || (evt.favicon && bm.faviconUrl !== evt.favicon)) {
+          void bookmarksStore
+            .enrichBookmarkFavicon(bmId, { preferredFaviconUrl: evt.favicon })
+            .catch(() => {});
+        }
+        if (bookmarksStore.shouldRefreshThumbnail(bmId)) {
+          scheduleBookmarkThumbnailCapture(bmId, evt.viewportId, evt.url);
+        }
       }
     }),
     viewportManager.onNavigationBlocked((payload) => {
@@ -3631,6 +4168,12 @@ async function createMainWindow(options?: {
     }),
     activeTowerManager.onChange((config) => {
       sendToRenderer(IPC_CHANNELS.EVENT_TOWER_STATUS, config);
+    }),
+    activePasswordManager.onChange((vault) => {
+      sendToRenderer(IPC_CHANNELS.EVENT_PASSWORDS_CHANGED, vault);
+    }),
+    activePasswordManager.onPrompt((prompt) => {
+      sendToRenderer(IPC_CHANNELS.EVENT_PASSWORD_PROMPT, prompt);
     }),
   );
 
@@ -3689,9 +4232,50 @@ async function createMainWindow(options?: {
   }
 
   activeUpdateManager.startScheduledChecks();
+
+  // Warm up missing bookmark favicons asynchronously after window load (zero startup delay)
+  clearBookmarkPreviewTimers();
+  bookmarkWarmupTimer = setTimeout(() => {
+    bookmarkWarmupTimer = null;
+    if (!bookmarksStore) return;
+    const defaultPersistId =
+      sessionManager?.listProfiles().find((p) => p.isDefault && p.kind === 'persist')
+        ?.id ?? 'default';
+    const persistedHistory =
+      historyStore?.list({ profileId: defaultPersistId, limit: 250 }) ?? [];
+    const lookupKnownFavicon = (bookmarkUrl: string): string | null => {
+      try {
+        const targetOrigin = new URL(bookmarkUrl).origin;
+        const exact = persistedHistory.find(
+          (h) => h.favicon && h.url.replace(/\/$/, '') === bookmarkUrl.replace(/\/$/, ''),
+        );
+        if (exact?.favicon) return exact.favicon;
+        const sameOrigin = persistedHistory.find((h) => {
+          if (!h.favicon) return false;
+          try {
+            return new URL(h.url).origin === targetOrigin;
+          } catch {
+            return false;
+          }
+        });
+        return sameOrigin?.favicon ?? null;
+      } catch {
+        return null;
+      }
+    };
+    void bookmarksStore.warmupMissingFavicons(lookupKnownFavicon).catch(() => {});
+  }, BOOKMARK_WARMUP_DELAY_MS);
+  bookmarkWarmupTimer.unref();
   } finally {
     mainWindowBooting = false;
   }
+}
+
+// Prevent Chromium from advertising AutomationControlled to auth providers
+try {
+  app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled');
+} catch {
+  // Ignore if app already initialized
 }
 
 const startupStandaloneAppId = parseAppIdArg(process.argv);
@@ -3778,14 +4362,23 @@ if (!hasSingleInstanceLock) {
     });
 }
 
-let towerBeforeQuitHandled = false;
+let beforeQuitCleanupHandled = false;
 app.on('before-quit', (event) => {
-  if (quittingForUpdateInstall || towerBeforeQuitHandled) return;
-  if (!towerServiceManager && !towerDisposePromise) return;
-  towerBeforeQuitHandled = true;
+  if (quittingForUpdateInstall || beforeQuitCleanupHandled) return;
+  const hasTower = Boolean(towerServiceManager || towerDisposePromise);
+  const hasSessions = Boolean(sessionManager);
+  if (!hasTower && !hasSessions) return;
+  beforeQuitCleanupHandled = true;
   event.preventDefault();
+  const cleanupTasks: Array<Promise<void>> = [];
+  if (hasSessions && sessionManager) {
+    cleanupTasks.push(sessionManager.flushPersistentSessions().catch(() => {}));
+  }
+  if (hasTower) {
+    cleanupTasks.push(disposeTowerServiceManager().catch(() => {}));
+  }
   void Promise.race([
-    disposeTowerServiceManager(),
+    Promise.all(cleanupTasks),
     new Promise<void>((resolve) => setTimeout(resolve, 1500)),
   ]).finally(() => {
     app.quit();

@@ -6,12 +6,14 @@ import {
   Check,
   ChevronDown,
   Clock,
+  Copy,
   CornerDownLeft,
   Database,
   Download,
   FolderOpen,
   Globe,
   History,
+  KeyRound,
   LayoutGrid,
   Link2,
   Loader2,
@@ -27,6 +29,7 @@ import {
   ShieldAlert,
   SlidersHorizontal,
   Smartphone,
+  Sparkles,
   Star,
   Tablet,
   Terminal,
@@ -42,6 +45,7 @@ import {
   type InstalledWebApp,
   type OmniboxSuggestion,
   type Profile,
+  type SavedPasswordItem,
   type SearchEngineId,
   type ViewportPresetId,
   type ViewportState,
@@ -59,6 +63,8 @@ export interface TopBarProps {
   activeProfile: Profile | null;
   bookmarks: BookmarkItem[];
   installedApps: InstalledWebApp[];
+  savedPasswords: SavedPasswordItem[];
+  hasPendingPasswordPrompt: boolean;
   searchEngine: SearchEngineId;
   history: HistoryItem[];
   downloads: DownloadItem[];
@@ -79,9 +85,19 @@ export interface TopBarProps {
   onOpenCustomViewport: () => void;
   onToggleSync: () => void;
   onToggleSyncScroll: () => void;
-  onToggleBookmark: (url: string, title?: string) => void;
+  onToggleBookmark: (
+    url: string,
+    title?: string,
+    meta?: { faviconUrl?: string | null; sourceViewportId?: string },
+  ) => void;
   onOpenInstallApp: (initialTab: 'install' | 'list') => void;
   onLaunchWebApp: (appId: string) => void;
+  onOpenPasswordsManager: (prefillUrl?: string) => void;
+  onFillPasswordInViewport: (
+    credentialId: string,
+    viewportId?: string,
+  ) => Promise<boolean>;
+  onCopyPassword: (id: string) => Promise<boolean>;
   onChangeSearchEngine: (engine: SearchEngineId) => void;
   onGetOmniboxSuggestions: (
     query: string,
@@ -128,6 +144,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   activeProfile,
   bookmarks,
   installedApps,
+  savedPasswords,
+  hasPendingPasswordPrompt,
   searchEngine,
   history,
   downloads,
@@ -151,6 +169,9 @@ export const TopBar: React.FC<TopBarProps> = ({
   onToggleBookmark,
   onOpenInstallApp,
   onLaunchWebApp,
+  onOpenPasswordsManager,
+  onFillPasswordInViewport,
+  onCopyPassword,
   onChangeSearchEngine,
   onGetOmniboxSuggestions,
   onRefreshHistory,
@@ -173,6 +194,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [downloadsOpen, setDownloadsOpen] = useState(false);
+  const [sitePasswordsOpen, setSitePasswordsOpen] = useState(false);
+  const [copiedPwKey, setCopiedPwKey] = useState<string | null>(null);
   const [historyFilter, setHistoryFilter] = useState('');
 
   // Smart Omnibox Autocomplete
@@ -213,6 +236,7 @@ export const TopBar: React.FC<TopBarProps> = ({
       onOverlayChange('profile-dropdown', false);
       onOverlayChange('history-popover', false);
       onOverlayChange('downloads-popover', false);
+      onOverlayChange('site-passwords-popover', false);
     };
   }, [onOverlayChange]);
 
@@ -276,11 +300,16 @@ export const TopBar: React.FC<TopBarProps> = ({
       setDownloadsOpen(false);
       onOverlayChange('downloads-popover', false);
     }
+    if (sitePasswordsOpen) {
+      setSitePasswordsOpen(false);
+      onOverlayChange('site-passwords-popover', false);
+    }
   }, [
     screensMenuOpen,
     profileMenuOpen,
     historyOpen,
     downloadsOpen,
+    sitePasswordsOpen,
     onOverlayChange,
   ]);
 
@@ -312,6 +341,12 @@ export const TopBar: React.FC<TopBarProps> = ({
     onOverlayChange('downloads-popover', next);
   };
 
+  const setSitePasswordsMenuOpen = (next: boolean) => {
+    if (next) closeAllPopovers();
+    setSitePasswordsOpen(next);
+    onOverlayChange('site-passwords-popover', next);
+  };
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'l') {
@@ -321,7 +356,13 @@ export const TopBar: React.FC<TopBarProps> = ({
         inputRef.current?.focus();
         inputRef.current?.select();
       } else if (e.key === 'Escape') {
-        if (screensMenuOpen || profileMenuOpen || historyOpen || downloadsOpen) {
+        if (
+          screensMenuOpen ||
+          profileMenuOpen ||
+          historyOpen ||
+          downloadsOpen ||
+          sitePasswordsOpen
+        ) {
           closeAllPopovers();
         }
       }
@@ -333,6 +374,7 @@ export const TopBar: React.FC<TopBarProps> = ({
     profileMenuOpen,
     historyOpen,
     downloadsOpen,
+    sitePasswordsOpen,
     closeAllPopovers,
   ]);
 
@@ -377,6 +419,42 @@ export const TopBar: React.FC<TopBarProps> = ({
     () => downloads.filter((d) => d.state === 'progressing').length,
     [downloads],
   );
+
+  const matchingSitePasswords = useMemo(() => {
+    const currentUrl = activeViewport?.url?.trim();
+    const pid = activeViewport?.profileId ?? activeProfile?.id;
+    if (!currentUrl || !pid) return [];
+    try {
+      const parsed = new URL(currentUrl);
+      const originLower = parsed.origin.toLowerCase();
+      const bareHost = parsed.hostname.toLowerCase().replace(/^www\./, '');
+      return savedPasswords.filter((pw) => {
+        if (pw.profileId !== pid) return false;
+        if (pw.origin.toLowerCase() === originLower) return true;
+        if (parsed.protocol === 'https:') {
+          try {
+            const s = new URL(pw.origin);
+            return (
+              s.protocol === 'https:' &&
+              s.port === parsed.port &&
+              s.hostname.toLowerCase().replace(/^www\./, '') === bareHost
+            );
+          } catch {
+            return false;
+          }
+        }
+        return false;
+      });
+    } catch {
+      return [];
+    }
+  }, [activeViewport?.url, activeViewport?.profileId, activeProfile?.id, savedPasswords]);
+
+  const activeProfilePasswordCount = useMemo(() => {
+    const pid = activeProfile?.id;
+    if (!pid) return savedPasswords.length;
+    return savedPasswords.filter((p) => p.profileId === pid).length;
+  }, [savedPasswords, activeProfile?.id]);
 
   const canGoBack = syncNavigation
     ? viewports.some((v) => v.canGoBack)
@@ -576,7 +654,148 @@ export const TopBar: React.FC<TopBarProps> = ({
           )}
 
           {activeViewport?.url && !urlFocused && (
-            <div className="flex shrink-0 items-center gap-0.5">
+            <div className="relative flex shrink-0 items-center gap-0.5">
+              {/* Site Saved Passwords Key Icon (Chrome-style) */}
+              <button
+                type="button"
+                data-topbar-action="site-passwords"
+                onClick={() => setSitePasswordsMenuOpen(!sitePasswordsOpen)}
+                title={
+                  matchingSitePasswords.length > 0
+                    ? `${matchingSitePasswords.length} senha(s) salva(s) para este site — clique para preencher`
+                    : 'Senhas salvas para este site'
+                }
+                className={`relative flex items-center gap-0.5 rounded p-1 transition ${
+                  sitePasswordsOpen ||
+                  matchingSitePasswords.length > 0 ||
+                  hasPendingPasswordPrompt
+                    ? 'text-accent-text hover:bg-accent-soft'
+                    : 'text-ink-muted hover:bg-elevated hover:text-ink'
+                }`}
+              >
+                <KeyRound className="h-3.5 w-3.5" />
+                {matchingSitePasswords.length > 0 && (
+                  <span className="font-mono text-[9.5px] font-semibold">
+                    {matchingSitePasswords.length}
+                  </span>
+                )}
+                {hasPendingPasswordPrompt && (
+                  <span className="absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-ok-solid" />
+                )}
+              </button>
+
+              {sitePasswordsOpen && (
+                <>
+                  <div
+                    className="fixed inset-0 z-40"
+                    onClick={() => setSitePasswordsMenuOpen(false)}
+                  />
+                  <div
+                    data-site-passwords-popover="true"
+                    className="surface-popover absolute right-0 top-8 z-50 w-80 overflow-hidden rounded-xl border border-line-strong bg-surface"
+                  >
+                    <div className="flex items-center justify-between border-b border-line px-3.5 py-2.5">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-ink">
+                        <KeyRound className="h-3.5 w-3.5 text-accent-text" />
+                        <span>Senhas deste site</span>
+                      </div>
+                      <span className="rounded bg-elevated px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
+                        {matchingSitePasswords.length}
+                      </span>
+                    </div>
+
+                    <div className="max-h-60 overflow-y-auto p-1.5">
+                      {matchingSitePasswords.length === 0 ? (
+                        <div className="p-4 text-center text-xs text-ink-muted">
+                          Nenhuma senha salva para este site ainda.
+                        </div>
+                      ) : (
+                        <div className="space-y-1">
+                          {matchingSitePasswords.map((pw) => (
+                            <div
+                              key={pw.id}
+                              className="flex items-center justify-between gap-2 rounded-lg border border-line bg-canvas px-2.5 py-2"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="truncate text-xs font-medium text-ink">
+                                  {pw.username || '(sem usuário)'}
+                                </div>
+                                <div className="truncate font-mono text-[10px] text-ink-muted">
+                                  {pw.host} · ••••••••
+                                </div>
+                              </div>
+                              <div className="flex shrink-0 items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    setSitePasswordsMenuOpen(false);
+                                    await onFillPasswordInViewport(
+                                      pw.id,
+                                      activeViewport?.id,
+                                    );
+                                  }}
+                                  title="Preencher no formulário"
+                                  className="flex items-center gap-1 rounded-md bg-accent px-2 py-1 text-[10.5px] font-semibold text-accent-fg transition hover:bg-accent-hover"
+                                >
+                                  <Sparkles className="h-3 w-3" />
+                                  Preencher
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    const ok = await onCopyPassword(pw.id);
+                                    if (ok) {
+                                      setCopiedPwKey(pw.id);
+                                      window.setTimeout(() => {
+                                        setCopiedPwKey((prev) =>
+                                          prev === pw.id ? null : prev,
+                                        );
+                                      }, 1500);
+                                    }
+                                  }}
+                                  title="Copiar senha"
+                                  className="rounded-md border border-line bg-surface p-1 text-ink-muted transition hover:border-line-strong hover:text-ink"
+                                >
+                                  {copiedPwKey === pw.id ? (
+                                    <Check className="h-3 w-3 text-ok" />
+                                  ) : (
+                                    <Copy className="h-3 w-3" />
+                                  )}
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 border-t border-line bg-surface-alt p-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSitePasswordsMenuOpen(false);
+                          onOpenPasswordsManager(activeViewport?.url);
+                        }}
+                        className="flex items-center gap-1 rounded-md border border-line bg-canvas px-2.5 py-1 text-[11px] font-medium text-ink-secondary transition hover:border-line-strong hover:text-ink"
+                      >
+                        <Plus className="h-3 w-3" />
+                        Salvar senha
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSitePasswordsMenuOpen(false);
+                          onOpenPasswordsManager();
+                        }}
+                        className="rounded-md px-2 py-1 text-[11px] font-medium text-accent-text transition hover:bg-accent-soft"
+                      >
+                        Gerenciar todas...
+                      </button>
+                    </div>
+                  </div>
+                </>
+              )}
+
               {(() => {
                 let matchedApp: InstalledWebApp | undefined;
                 try {
@@ -624,12 +843,15 @@ export const TopBar: React.FC<TopBarProps> = ({
               <button
                 type="button"
                 onClick={() =>
-                  onToggleBookmark(activeViewport.url, activeViewport.title)
+                  onToggleBookmark(activeViewport.url, activeViewport.title, {
+                    faviconUrl: activeViewport.favicon,
+                    sourceViewportId: activeViewport.id,
+                  })
                 }
                 title={
                   isBookmarked
-                    ? 'Remover dos atalhos'
-                    : 'Salvar nos atalhos'
+                    ? 'Remover dos favoritos'
+                    : 'Salvar nos favoritos'
                 }
                 className={`rounded p-1 transition ${
                   isBookmarked
@@ -937,8 +1159,31 @@ export const TopBar: React.FC<TopBarProps> = ({
         )}
       </div>
 
-      {/* Block 4: History, Downloads, Profile & Inspector */}
+      {/* Block 4: Passwords, History, Downloads, Profile & Inspector */}
       <div className="flex shrink-0 items-center gap-1.5">
+        {/* Saved Passwords Manager Button */}
+        <button
+          type="button"
+          data-topbar-action="passwords"
+          onClick={() => {
+            closeAllPopovers();
+            onOpenPasswordsManager();
+          }}
+          title="Gerenciador de Senhas salvas"
+          className={`flex h-8 items-center justify-center gap-1 rounded-lg border px-2 transition ${
+            hasPendingPasswordPrompt
+              ? 'border-accent-border bg-accent-soft text-accent-text'
+              : 'border-line bg-canvas text-ink-secondary hover:border-line-strong hover:text-ink'
+          }`}
+        >
+          <KeyRound className="h-3.5 w-3.5" />
+          {activeProfilePasswordCount > 0 && (
+            <span className="rounded bg-elevated px-1 font-mono text-[10px] text-ink">
+              {activeProfilePasswordCount}
+            </span>
+          )}
+        </button>
+
         {/* History Popover */}
         <div className="relative">
           <button

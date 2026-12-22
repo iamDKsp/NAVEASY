@@ -33,11 +33,13 @@ import {
   WebAppsModal,
 } from './components/Modals';
 import { OverlayProvider } from './components/OverlayContext';
+import { PasswordsModal } from './components/PasswordsModal';
 import {
   RemoteAccessModal,
   RemoteViewerOverlay,
 } from './components/RemoteAccessModal';
 import { HostActiveSessionDock } from './components/RemoteHostPanels';
+import { SavePasswordBar } from './components/SavePasswordBar';
 import { TabBar } from './components/TabBar';
 import { TopBar } from './components/TopBar';
 import {
@@ -250,6 +252,10 @@ export const App: React.FC = () => {
   >(null);
   const [remoteModalOpen, setRemoteModalOpen] = useState(false);
   const [hostSessionPanelOpen, setHostSessionPanelOpen] = useState(false);
+  const [passwordsModalOpen, setPasswordsModalOpen] = useState(false);
+  const [passwordsPrefillUrl, setPasswordsPrefillUrl] = useState<
+    string | undefined
+  >(undefined);
 
   // Persistent Update Pop-up + Kinetic Reforge Animation state machine
   // (Pop-up returns automatically after snooze until the update is actually installed)
@@ -670,6 +676,21 @@ export const App: React.FC = () => {
     nav.setOverlayOpen('modal-remote', false);
   }, [nav]);
 
+  const openPasswordsModal = useCallback(
+    (prefillUrl?: string) => {
+      setPasswordsPrefillUrl(prefillUrl);
+      nav.setOverlayOpen('modal-passwords', true);
+      setPasswordsModalOpen(true);
+    },
+    [nav],
+  );
+
+  const closePasswordsModal = useCallback(() => {
+    setPasswordsModalOpen(false);
+    setPasswordsPrefillUrl(undefined);
+    nav.setOverlayOpen('modal-passwords', false);
+  }, [nav]);
+
   // Action handlers
   const handleAddPresetViewport = useCallback(
     async (preset: Exclude<ViewportPresetId, 'custom'>) => {
@@ -738,7 +759,11 @@ export const App: React.FC = () => {
   );
 
   const handleToggleBookmark = useCallback(
-    async (url: string, title?: string) => {
+    async (
+      url: string,
+      title?: string,
+      meta?: { faviconUrl?: string | null; sourceViewportId?: string },
+    ) => {
       const normalized = url.replace(/\/$/, '');
       const existing = nav.bookmarks.find(
         (b) => b.url.replace(/\/$/, '') === normalized,
@@ -758,6 +783,10 @@ export const App: React.FC = () => {
         await nav.addBookmark({
           label: label.slice(0, 64),
           url,
+          ...(meta?.faviconUrl ? { faviconUrl: meta.faviconUrl } : {}),
+          ...(meta?.sourceViewportId
+            ? { sourceViewportId: meta.sourceViewportId }
+            : {}),
         });
       }
     },
@@ -885,7 +914,7 @@ export const App: React.FC = () => {
     [nav],
   );
 
-  const layoutVersion = `${nav.activeTabId ?? ''}-${inspectorOpen}-${inspectorDock}-${currentInspectorSize}-${Boolean(nav.notice)}-${nav.isElectronBridge}-${stageZoom}-${chromeCollapsed}`;
+  const layoutVersion = `${nav.activeTabId ?? ''}-${inspectorOpen}-${inspectorDock}-${currentInspectorSize}-${Boolean(nav.notice)}-${Boolean(nav.pendingPasswordPrompt)}-${nav.isElectronBridge}-${stageZoom}-${chromeCollapsed}`;
 
   return (
     <OverlayProvider onOverlayChange={nav.setOverlayOpen}>
@@ -907,6 +936,7 @@ export const App: React.FC = () => {
               windowState={nav.windowState}
               preferences={nav.preferences}
               installedAppsCount={nav.installedApps.length}
+              savedPasswordsCount={nav.passwordVault.items.length}
               remoteOnline={
                 remote.remoteState.hostEnabled && remote.relayStatus === 'online'
               }
@@ -935,6 +965,7 @@ export const App: React.FC = () => {
                       : 'install',
                 )
               }
+              onOpenPasswords={() => openPasswordsModal()}
               onOpenRemoteAccess={openRemoteModal}
               onCheckForUpdates={() => void nav.checkForUpdates()}
               onInstallUpdate={handleStartUpdateFlow}
@@ -949,6 +980,8 @@ export const App: React.FC = () => {
               activeProfile={nav.activeProfile}
               bookmarks={nav.bookmarks}
               installedApps={nav.installedApps}
+              savedPasswords={nav.passwordVault.items}
+              hasPendingPasswordPrompt={Boolean(nav.pendingPasswordPrompt)}
               searchEngine={nav.searchEngine}
               history={nav.history}
               downloads={nav.downloads}
@@ -971,11 +1004,14 @@ export const App: React.FC = () => {
               onOpenCustomViewport={openCustomViewportModal}
               onToggleSync={() => void nav.toggleSyncNavigation()}
               onToggleSyncScroll={() => void nav.toggleSyncScroll()}
-              onToggleBookmark={(url, title) =>
-                void handleToggleBookmark(url, title)
+              onToggleBookmark={(url, title, meta) =>
+                void handleToggleBookmark(url, title, meta)
               }
               onOpenInstallApp={(tab) => openWebAppsModal(tab)}
               onLaunchWebApp={(appId) => void nav.launchWebApp(appId)}
+              onOpenPasswordsManager={(url) => openPasswordsModal(url)}
+              onFillPasswordInViewport={nav.fillPasswordInViewport}
+              onCopyPassword={nav.copyPassword}
               onChangeSearchEngine={(eng) => void nav.setSearchEngine(eng)}
               onGetOmniboxSuggestions={nav.getOmniboxSuggestions}
               onRefreshHistory={(pid) => void nav.refreshHistory(pid)}
@@ -1040,6 +1076,14 @@ export const App: React.FC = () => {
               </span>
             </div>
           </div>
+        )}
+
+        {/* Chrome-style Save / Update Password Bar (shifts ViewportStage cleanly without hiding the page) */}
+        {nav.pendingPasswordPrompt && (
+          <SavePasswordBar
+            prompt={nav.pendingPasswordPrompt}
+            onResolve={nav.resolvePasswordPrompt}
+          />
         )}
 
         {/* Inline Alert / Blocked URL Banner */}
@@ -1401,6 +1445,29 @@ export const App: React.FC = () => {
             onInstall={nav.installWebApp}
             onLaunch={nav.launchWebApp}
             onUninstall={nav.uninstallWebApp}
+          />
+        )}
+
+        {passwordsModalOpen && (
+          <PasswordsModal
+            vault={nav.passwordVault}
+            profiles={nav.profiles}
+            activeProfileId={nav.activeProfileId}
+            activeViewport={nav.activeViewport}
+            initialAddUrl={passwordsPrefillUrl}
+            onClose={closePasswordsModal}
+            onNavigate={(url) => handleNavigate(url)}
+            onAddPassword={nav.addPassword}
+            onUpdatePassword={nav.updatePassword}
+            onRemovePassword={nav.removePassword}
+            onRevealPassword={nav.revealPassword}
+            onCopyPassword={nav.copyPassword}
+            onFillInViewport={nav.fillPasswordInViewport}
+            onRemoveNeverSave={nav.removeNeverSaveSite}
+            onUpdateSettings={nav.updatePasswordSettings}
+            onImportCsv={nav.importPasswordsCsv}
+            onExportCsv={nav.exportPasswordsCsv}
+            onGeneratePassword={nav.generateStrongPassword}
           />
         )}
 

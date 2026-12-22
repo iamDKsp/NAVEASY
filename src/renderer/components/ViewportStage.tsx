@@ -7,7 +7,6 @@ import {
   Code2,
   Columns2,
   Download,
-  ExternalLink,
   GripVertical,
   Hand,
   LayoutGrid,
@@ -18,7 +17,6 @@ import {
   Monitor,
   Move,
   PauseCircle,
-  Plus,
   RotateCcw,
   RotateCw,
   Rows2,
@@ -66,6 +64,7 @@ import {
 } from '../utils/viewportLayout';
 import { BrandMark } from './BrandMark';
 import { DarkSelect } from './DarkSelect';
+import { StartBookmarksDrawer } from './StartBookmarksDrawer';
 import { TeltechTowerView } from '../tower/TeltechTowerView';
 
 export type StageZoomMode = 'auto' | number;
@@ -207,11 +206,9 @@ export const ViewportStage: React.FC<ViewportStageProps> = ({
   const [screenshotMenuVpId, setScreenshotMenuVpId] = useState<string | null>(
     null,
   );
-  const [addingBookmarkVpId, setAddingBookmarkVpId] = useState<string | null>(
-    null,
-  );
-  const [newBmLabel, setNewBmLabel] = useState('');
-  const [newBmUrl, setNewBmUrl] = useState('');
+  const [expandedBookmarksByVp, setExpandedBookmarksByVp] = useState<
+    Record<string, boolean>
+  >({});
   const [startSearchInputs, setStartSearchInputs] = useState<
     Record<string, string>
   >({});
@@ -1033,20 +1030,6 @@ export const ViewportStage: React.FC<ViewportStageProps> = ({
     [profiles],
   );
 
-  const handleSaveQuickBookmark = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newBmLabel.trim() || !newBmUrl.trim()) return;
-    const saved = await onAddBookmark({
-      label: newBmLabel.trim(),
-      url: newBmUrl.trim(),
-    });
-    if (saved) {
-      setNewBmLabel('');
-      setNewBmUrl('');
-      setAddingBookmarkVpId(null);
-    }
-  };
-
   const stepZoom = (delta: number) => {
     const base = typeof stageZoom === 'number' ? stageZoom : computedScale;
     const next = Math.max(0.25, Math.min(2, Number((base + delta).toFixed(2))));
@@ -1840,7 +1823,11 @@ export const ViewportStage: React.FC<ViewportStageProps> = ({
                           <div
                             className={
                               isCleanStartPage
-                                ? 'teltech-home-glass pointer-events-auto my-auto flex max-h-[calc(100%-3rem)] w-full max-w-[424px] flex-col items-center overflow-y-auto rounded-2xl border px-4 py-4'
+                                ? `teltech-home-glass pointer-events-auto my-auto flex max-h-[calc(100%-3rem)] w-full flex-col items-center overflow-y-auto rounded-2xl border px-4 py-4 transition-[max-width] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                                    expandedBookmarksByVp[vp.id]
+                                      ? 'max-w-[584px]'
+                                      : 'max-w-[436px]'
+                                  }`
                                 : 'flex w-full max-w-xl flex-col items-center'
                             }
                           >
@@ -1951,100 +1938,22 @@ export const ViewportStage: React.FC<ViewportStageProps> = ({
                               </div>
                             </form>
 
-                            {/* Clean Shortcuts Grid */}
-                            <div
-                              className={
-                                isCleanStartPage ? 'mt-5 w-full' : 'mt-8 w-full'
+                            {/* Minimized Favorites Dock + Smooth Expandable Chrome-Style Previews & Logos */}
+                            <StartBookmarksDrawer
+                              bookmarks={bookmarks}
+                              expanded={Boolean(expandedBookmarksByVp[vp.id])}
+                              isCleanStartPage={isCleanStartPage}
+                              theme={theme}
+                              onToggleExpanded={() =>
+                                setExpandedBookmarksByVp((prev) => ({
+                                  ...prev,
+                                  [vp.id]: !prev[vp.id],
+                                }))
                               }
-                            >
-                              <div className="mb-2.5 flex items-center justify-between text-xs">
-                                <span className="font-medium text-ink-muted">
-                                  Atalhos
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setAddingBookmarkVpId(
-                                      addingBookmarkVpId === vp.id ? null : vp.id,
-                                    )
-                                  }
-                                  className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-ink-muted transition hover:bg-elevated hover:text-ink"
-                                >
-                                  <Plus className="h-3 w-3" />
-                                  Adicionar
-                                </button>
-                              </div>
-
-                              {addingBookmarkVpId === vp.id && (
-                                <form
-                                  onSubmit={handleSaveQuickBookmark}
-                                  className="mb-3 flex flex-wrap gap-2 rounded-xl border border-line bg-surface/95 p-2.5 text-left"
-                                >
-                                  <input
-                                    type="text"
-                                    value={newBmLabel}
-                                    onChange={(e) => setNewBmLabel(e.target.value)}
-                                    placeholder="Nome (ex: Localhost)"
-                                    className="w-32 flex-1 rounded-lg border border-line bg-canvas px-2.5 py-1.5 text-xs text-ink placeholder:text-ink-muted focus:border-accent focus:outline-none"
-                                  />
-                                  <input
-                                    type="text"
-                                    value={newBmUrl}
-                                    onChange={(e) => setNewBmUrl(e.target.value)}
-                                    placeholder="localhost:3000"
-                                    className="w-40 flex-1 rounded-lg border border-line bg-canvas px-2.5 py-1.5 font-mono text-xs text-ink placeholder:text-ink-muted focus:border-accent focus:outline-none"
-                                  />
-                                  <button
-                                    type="submit"
-                                    className="rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-accent-fg transition hover:bg-accent-hover"
-                                  >
-                                    Salvar
-                                  </button>
-                                </form>
-                              )}
-
-                              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                                {bookmarks.map((item) => (
-                                  <div
-                                    key={item.id}
-                                    className={`surface-card group relative flex items-stretch rounded-xl border border-line transition hover:border-line-strong hover:bg-surface-alt ${
-                                      isCleanStartPage
-                                        ? 'bg-surface/85'
-                                        : 'bg-surface'
-                                    }`}
-                                  >
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        onNavigateViewport(item.url, vp.id)
-                                      }
-                                      className="flex min-w-0 flex-1 flex-col items-start px-3.5 py-2.5 text-left"
-                                    >
-                                      <div className="flex w-full items-center justify-between gap-2">
-                                        <span className="truncate text-xs font-medium text-ink">
-                                          {item.label}
-                                        </span>
-                                        <ExternalLink className="h-3 w-3 shrink-0 text-ink-subtle transition group-hover:text-accent-text" />
-                                      </div>
-                                      <span className="mt-0.5 max-w-full truncate font-mono text-[10px] text-ink-muted">
-                                        {item.desc || item.url}
-                                      </span>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        onRemoveBookmark(item.id);
-                                      }}
-                                      title="Remover atalho"
-                                      className="flex items-center px-2 text-ink-subtle opacity-0 transition hover:text-err group-hover:opacity-100"
-                                    >
-                                      <X className="h-3 w-3" />
-                                    </button>
-                                  </div>
-                                ))}
-                              </div>
-                            </div>
+                              onNavigate={(url) => onNavigateViewport(url, vp.id)}
+                              onAddBookmark={onAddBookmark}
+                              onRemoveBookmark={onRemoveBookmark}
+                            />
                           </div>
 
                           {isCleanStartPage && (

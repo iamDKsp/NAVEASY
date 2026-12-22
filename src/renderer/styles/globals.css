@@ -291,31 +291,24 @@ html[data-theme="light"] .teltech-symbol-plain {
   filter: brightness(0);
 }
 
-/* Smooth tab enter & collapse animations */
+/* Smooth tab enter & collapse animations (never lock min/max width so tabs compress adaptively) */
 @keyframes tab-enter {
   from {
-    max-width: 0px;
-    min-width: 0px;
     opacity: 0;
-    padding-left: 0px;
-    padding-right: 0px;
     transform: translateY(2px) scale(0.96);
   }
   to {
-    max-width: 220px;
-    min-width: 112px;
     opacity: 1;
-    padding-left: 10px;
-    padding-right: 8px;
     transform: translateY(0) scale(1);
   }
 }
 
 .tab-pill-enter {
-  animation: tab-enter 160ms cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
+  animation: tab-enter 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 .tab-pill-closing {
+  flex-basis: 0px !important;
   max-width: 0px !important;
   min-width: 0px !important;
   opacity: 0 !important;
@@ -327,6 +320,7 @@ html[data-theme="light"] .teltech-symbol-plain {
   transform: scale(0.94);
   pointer-events: none;
   transition:
+    flex-basis 130ms ease-out,
     max-width 130ms ease-out,
     min-width 130ms ease-out,
     opacity 100ms ease-out,
@@ -353,6 +347,9 @@ html[data-theme="light"] .teltech-symbol-plain {
   position: relative;
   z-index: 30;
   display: grid;
+  width: 100%;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: 1fr;
   opacity: 1;
   transition:
@@ -370,6 +367,8 @@ html[data-theme="light"] .teltech-symbol-plain {
 .chrome-collapse-inner {
   overflow: visible;
   min-height: 0;
+  min-width: 0;
+  width: 100%;
 }
 
 .chrome-collapse-shell.is-collapsed .chrome-collapse-inner,
@@ -516,6 +515,72 @@ html[data-theme="light"] .teltech-symbol-plain {
   animation: update-forge-snap 620ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
+/* ============================================================================
+ * Start Page Favorites Drawer (Minimized Dock -> Smooth Spring Accordion & Reveal)
+ * ============================================================================ */
+
+.bookmarks-drawer-shell {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transform: translateY(-4px);
+  pointer-events: none;
+  transition:
+    grid-template-rows 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 220ms ease,
+    transform 300ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.bookmarks-drawer-shell.is-expanded {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transform: translateY(0);
+  pointer-events: auto;
+}
+
+.bookmarks-form-shell {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    grid-template-rows 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 180ms ease;
+}
+
+.bookmarks-form-shell.is-open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.bookmarks-drawer-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+@keyframes bookmark-card-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.965);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.bookmark-card-enter {
+  opacity: 0;
+  animation: bookmark-card-reveal 340ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation-delay: calc(var(--bm-idx, 0) * 32ms);
+}
+
+.bookmark-preview-fallback {
+  background-color: var(--bg-canvas);
+  background-size: 100% 100%;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .update-modal-enter,
   .update-modal-returning,
@@ -523,7 +588,16 @@ html[data-theme="light"] .teltech-symbol-plain {
   .update-orbit-fast,
   .update-orbit-slow,
   .update-forge-float,
-  .update-forge-snap {
+  .update-forge-snap,
+  .bookmark-card-enter,
+  .bookmarks-drawer-shell,
+  .bookmarks-form-shell {
     animation: none !important;
+    transition: none !important;
+  }
+
+  .bookmark-card-enter {
+    opacity: 1 !important;
+    transform: none !important;
   }
 }

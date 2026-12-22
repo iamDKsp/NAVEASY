@@ -10,6 +10,7 @@ import {
   type ConsoleEntry,
   type CreateBookmarkInput,
   type CreateMockRuleInput,
+  type CreatePasswordInput,
   type CreateProfileInput,
   type CreateTabInput,
   type CreateViewportInput,
@@ -26,10 +27,16 @@ import {
   type NetworkConditionPresetId,
   type NetworkEntry,
   type OmniboxSuggestion,
+  type PasswordImportResult,
+  type PasswordManagerSettings,
+  type PasswordVaultSnapshot,
+  type PendingPasswordPrompt,
   type Profile,
   type ProxyConfig,
   type ReplayRequestInput,
   type ReplayRequestResult,
+  type SavedPasswordItem,
+  type SavedPasswordSecret,
   type ScreenshotMode,
   type ScreenshotResult,
   type SearchEngineId,
@@ -39,6 +46,7 @@ import {
   type ShortcutAction,
   type StorageItem,
   type UpdateMockRuleInput,
+  type UpdatePasswordInput,
   type ViewportBoundsRect,
   type ViewportState,
   type WebStorageKind,
@@ -254,6 +262,14 @@ export function useNavEasy() {
   const [appVersions, setAppVersions] = useState(PREVIEW_SNAPSHOT.appVersions);
   const [updateState, setUpdateState] =
     useState<AppUpdateState>(DEFAULT_UPDATE_STATE);
+  const [passwordVault, setPasswordVault] = useState<PasswordVaultSnapshot>({
+    items: [],
+    neverSave: [],
+    settings: { offerToSave: true, autoFillEnabled: true },
+    encryptionMode: 'os-safe-storage',
+  });
+  const [pendingPasswordPrompt, setPendingPasswordPrompt] =
+    useState<PendingPasswordPrompt | null>(null);
   const [windowState, setWindowState] = useState<WindowState>({
     isMaximized: false,
     isFullScreen: false,
@@ -414,6 +430,9 @@ export function useNavEasy() {
             ...prev,
             currentVersion: snapshot.appVersions.app,
           }));
+        }
+        if (snapshot.passwords) {
+          setPasswordVault(snapshot.passwords);
         }
       } catch (err) {
         if (!cancelled) {
@@ -593,6 +612,22 @@ export function useNavEasy() {
       unsubs.push(
         api.onUpdateStateChanged((nextUpdateState) => {
           setUpdateState(nextUpdateState);
+        }),
+      );
+    }
+
+    if (typeof api.onPasswordsChanged === 'function') {
+      unsubs.push(
+        api.onPasswordsChanged((nextVault) => {
+          setPasswordVault(nextVault);
+        }),
+      );
+    }
+
+    if (typeof api.onPasswordPrompt === 'function') {
+      unsubs.push(
+        api.onPasswordPrompt((prompt) => {
+          setPendingPasswordPrompt(prompt);
         }),
       );
     }
@@ -1665,6 +1700,7 @@ export function useNavEasy() {
           label: input.label,
           url: input.url,
           desc: input.desc,
+          ...(input.faviconUrl ? { faviconUrl: input.faviconUrl } : {}),
         };
         setBookmarks((prev) => [...prev, localBm]);
         return localBm;
@@ -1937,6 +1973,255 @@ export function useNavEasy() {
     [pushNotice],
   );
 
+  // ============================================================================
+  // Password Manager Actions
+  // ============================================================================
+
+  const refreshPasswordVault = useCallback(async () => {
+    const api = window.naveasy;
+    if (!api?.getPasswordVault) return;
+    try {
+      const vault = await api.getPasswordVault();
+      setPasswordVault(vault);
+    } catch {
+      // Ignore transient refresh failures
+    }
+  }, []);
+
+  const addPassword = useCallback(
+    async (input: CreatePasswordInput): Promise<SavedPasswordItem | null> => {
+      const api = window.naveasy;
+      if (!api?.addPassword) {
+        pushNotice('warn', 'Gerenciador de Senhas requer execução no Electron');
+        return null;
+      }
+      const created = await api.addPassword(input);
+      pushNotice('success', `Senha salva para ${created.siteName}`);
+      return created;
+    },
+    [pushNotice],
+  );
+
+  const updatePassword = useCallback(
+    async (input: UpdatePasswordInput): Promise<SavedPasswordItem | null> => {
+      const api = window.naveasy;
+      if (!api?.updatePassword) return null;
+      const updated = await api.updatePassword(input);
+      pushNotice('success', `Senha atualizada para ${updated.siteName}`);
+      return updated;
+    },
+    [pushNotice],
+  );
+
+  const removePassword = useCallback(
+    async (id: string): Promise<boolean> => {
+      const api = window.naveasy;
+      if (!api?.removePassword) return false;
+      try {
+        const res = await api.removePassword(id);
+        return Boolean(res?.ok);
+      } catch (err) {
+        pushNotice(
+          'error',
+          'Erro ao excluir senha',
+          err instanceof Error ? err.message : String(err),
+        );
+        return false;
+      }
+    },
+    [pushNotice],
+  );
+
+  const revealPassword = useCallback(
+    async (id: string): Promise<SavedPasswordSecret | null> => {
+      const api = window.naveasy;
+      if (!api?.revealPassword) return null;
+      try {
+        return await api.revealPassword(id);
+      } catch {
+        return null;
+      }
+    },
+    [],
+  );
+
+  const copyPassword = useCallback(
+    async (id: string): Promise<boolean> => {
+      const api = window.naveasy;
+      if (!api?.copyPassword) return false;
+      try {
+        const res = await api.copyPassword(id);
+        return Boolean(res?.ok);
+      } catch {
+        return false;
+      }
+    },
+    [],
+  );
+
+  const fillPasswordInViewport = useCallback(
+    async (credentialId: string, viewportId?: string): Promise<boolean> => {
+      const api = window.naveasy;
+      if (!api?.fillPasswordInViewport) return false;
+      try {
+        const res = await api.fillPasswordInViewport(credentialId, viewportId);
+        if (!res?.ok && res?.error) {
+          pushNotice('warn', 'Não foi possível preencher senha', res.error);
+        }
+        return Boolean(res?.ok);
+      } catch (err) {
+        pushNotice(
+          'error',
+          'Erro ao preencher senha',
+          err instanceof Error ? err.message : String(err),
+        );
+        return false;
+      }
+    },
+    [pushNotice],
+  );
+
+  const addNeverSaveSite = useCallback(
+    async (url: string, profileId?: string): Promise<boolean> => {
+      const api = window.naveasy;
+      if (!api?.addNeverSaveSite) return false;
+      try {
+        const res = await api.addNeverSaveSite(url, profileId);
+        return Boolean(res?.ok);
+      } catch {
+        return false;
+      }
+    },
+    [],
+  );
+
+  const removeNeverSaveSite = useCallback(async (id: string): Promise<boolean> => {
+    const api = window.naveasy;
+    if (!api?.removeNeverSaveSite) return false;
+    try {
+      const res = await api.removeNeverSaveSite(id);
+      return Boolean(res?.ok);
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const updatePasswordSettings = useCallback(
+    async (patch: Partial<PasswordManagerSettings>) => {
+      const api = window.naveasy;
+      if (!api?.updatePasswordSettings) {
+        setPasswordVault((prev) => ({
+          ...prev,
+          settings: { ...prev.settings, ...patch },
+        }));
+        return;
+      }
+      try {
+        const updated = await api.updatePasswordSettings(patch);
+        setPasswordVault((prev) => ({ ...prev, settings: updated }));
+      } catch (err) {
+        pushNotice(
+          'error',
+          'Erro ao atualizar configurações de senha',
+          err instanceof Error ? err.message : String(err),
+        );
+      }
+    },
+    [pushNotice],
+  );
+
+  const resolvePasswordPrompt = useCallback(
+    async (input: {
+      promptId: string;
+      action: 'save' | 'never' | 'dismiss';
+      username?: string;
+      password?: string;
+      siteName?: string;
+    }): Promise<boolean> => {
+      setPendingPasswordPrompt(null);
+      const api = window.naveasy;
+      if (!api?.resolvePasswordPrompt) return false;
+      try {
+        const res = await api.resolvePasswordPrompt(input);
+        if (res?.ok && input.action === 'save' && res.item) {
+          pushNotice('success', `Senha salva para ${res.item.siteName}`);
+        } else if (res?.ok && input.action === 'never') {
+          pushNotice('info', 'Site adicionado à lista "Nunca salvar"');
+        }
+        return Boolean(res?.ok);
+      } catch (err) {
+        pushNotice(
+          'error',
+          'Erro ao salvar senha',
+          err instanceof Error ? err.message : String(err),
+        );
+        return false;
+      }
+    },
+    [pushNotice],
+  );
+
+  const importPasswordsCsv = useCallback(
+    async (
+      csvText: string,
+      profileId?: string,
+    ): Promise<PasswordImportResult> => {
+      const api = window.naveasy;
+      if (!api?.importPasswordsCsv) {
+        return {
+          ok: false,
+          imported: 0,
+          updated: 0,
+          skipped: 0,
+          error: 'Importação requer execução no Electron.',
+        };
+      }
+      const res = await api.importPasswordsCsv(csvText, profileId);
+      if (res.ok) {
+        pushNotice(
+          'success',
+          'Senhas importadas',
+          `${res.imported} nova(s), ${res.updated} atualizada(s)${res.skipped ? `, ${res.skipped} ignorada(s)` : ''}.`,
+        );
+      }
+      return res;
+    },
+    [pushNotice],
+  );
+
+  const exportPasswordsCsv = useCallback(
+    async (profileId?: string) => {
+      const api = window.naveasy;
+      if (!api?.exportPasswordsCsv) return;
+      try {
+        const res = await api.exportPasswordsCsv(profileId);
+        if (res.ok && !res.canceled) {
+          pushNotice('success', 'Senhas exportadas em CSV', res.savedPath);
+        } else if (!res.ok && !res.canceled && res.error) {
+          pushNotice('error', 'Erro ao exportar senhas', res.error);
+        }
+      } catch (err) {
+        pushNotice(
+          'error',
+          'Erro ao exportar senhas',
+          err instanceof Error ? err.message : String(err),
+        );
+      }
+    },
+    [pushNotice],
+  );
+
+  const generateStrongPassword = useCallback(
+    async (length = 16): Promise<string> => {
+      const api = window.naveasy;
+      if (api?.generateStrongPassword) {
+        return api.generateStrongPassword(length);
+      }
+      return 'NavEasy#2026!Secure';
+    },
+    [],
+  );
+
   useEffect(() => {
     if (!initialized || !isElectronBridge) return;
     void refreshHistory(activeProfileId);
@@ -1968,6 +2253,8 @@ export function useNavEasy() {
     downloads,
     appVersions,
     updateState,
+    passwordVault,
+    pendingPasswordPrompt,
     windowState,
     preferences,
     lastMockHit,
@@ -2049,5 +2336,19 @@ export function useNavEasy() {
     installWebApp,
     launchWebApp,
     uninstallWebApp,
+    refreshPasswordVault,
+    addPassword,
+    updatePassword,
+    removePassword,
+    revealPassword,
+    copyPassword,
+    fillPasswordInViewport,
+    addNeverSaveSite,
+    removeNeverSaveSite,
+    updatePasswordSettings,
+    resolvePasswordPrompt,
+    importPasswordsCsv,
+    exportPasswordsCsv,
+    generateStrongPassword,
   };
 }

@@ -423,12 +423,24 @@ export interface BookmarkItem {
   label: string;
   url: string;
   desc?: string;
+  /** Safe HTTP(S) favicon URL resolved from the site */
+  faviconUrl?: string | null;
+  /** Cached local data URL (`data:image/png;base64,...` or sanitized `data:image/svg+xml;base64,...`) */
+  faviconDataUrl?: string | null;
+  /** Cached local JPEG thumbnail (`data:image/jpeg;base64,...`) captured from the site */
+  thumbnailDataUrl?: string | null;
+  /** Epoch ms when the visual preview/favicon was last updated */
+  previewUpdatedAt?: number;
 }
 
 export interface CreateBookmarkInput {
   label: string;
   url: string;
   desc?: string;
+  /** Optional known HTTP(S) favicon URL from the active page */
+  faviconUrl?: string;
+  /** Optional viewport ID to immediately capture a page preview thumbnail from */
+  sourceViewportId?: string;
 }
 
 // ============================================================================
@@ -1195,6 +1207,102 @@ export interface TowerHookInstallResult {
   error?: string;
 }
 
+// ============================================================================
+// Password Manager & Chrome-Style Auto-Save / Auto-Fill
+// ============================================================================
+
+export type PasswordEncryptionMode = 'os-safe-storage' | 'aes-fallback';
+
+export interface SavedPasswordItem {
+  id: string;
+  profileId: string;
+  origin: string;
+  host: string;
+  url: string;
+  siteName: string;
+  username: string;
+  passwordLength: number;
+  note?: string;
+  createdAt: number;
+  updatedAt: number;
+  lastUsedAt?: number;
+}
+
+export interface SavedPasswordSecret {
+  id: string;
+  username: string;
+  password: string;
+}
+
+export interface CreatePasswordInput {
+  profileId?: string;
+  url: string;
+  siteName?: string;
+  username: string;
+  password: string;
+  note?: string;
+}
+
+export interface UpdatePasswordInput {
+  id: string;
+  siteName?: string;
+  url?: string;
+  username?: string;
+  password?: string;
+  note?: string;
+}
+
+export interface NeverSaveSiteItem {
+  id: string;
+  profileId: string;
+  origin: string;
+  host: string;
+  createdAt: number;
+}
+
+export interface PasswordManagerSettings {
+  offerToSave: boolean;
+  autoFillEnabled: boolean;
+}
+
+export interface PendingPasswordPrompt {
+  promptId: string;
+  kind: 'save' | 'update';
+  viewportId: string;
+  profileId: string;
+  origin: string;
+  host: string;
+  url: string;
+  siteName: string;
+  username: string;
+  password: string;
+  existingCredentialId?: string;
+  createdAt: number;
+}
+
+export interface AutofillCredentialSuggestion {
+  id: string;
+  username: string;
+  siteName: string;
+  host: string;
+  origin: string;
+}
+
+export interface PasswordVaultSnapshot {
+  items: SavedPasswordItem[];
+  neverSave: NeverSaveSiteItem[];
+  settings: PasswordManagerSettings;
+  encryptionMode: PasswordEncryptionMode;
+}
+
+export interface PasswordImportResult {
+  ok: boolean;
+  imported: number;
+  updated: number;
+  skipped: number;
+  error?: string;
+}
+
 export interface AppStateSnapshot {
   profiles: Profile[];
   activeProfileId: string;
@@ -1214,6 +1322,7 @@ export interface AppStateSnapshot {
   installedApps?: InstalledWebApp[];
   remoteState?: RemoteStateSnapshot;
   updateState?: AppUpdateState;
+  passwords?: PasswordVaultSnapshot;
   searchEngine: SearchEngineId;
   history: HistoryItem[];
   downloads: DownloadItem[];

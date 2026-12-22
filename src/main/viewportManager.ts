@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import {
   clipboard,
@@ -30,7 +31,11 @@ import {
 } from '../shared/types';
 import {
   buildNativeDesktopUserAgent,
+  buildReducedChromeUserAgent,
+  IPC_CHANNELS,
   isAllowedNavigationUrl,
+  isOAuthPopupUrl,
+  isProtectedAuthUrl,
   type TabStateUpdate,
   validateCreateTabInput,
   validateCreateViewportInput,
@@ -56,6 +61,7 @@ interface ManagedViewport {
   disposed: boolean;
   hasNavigatedToRealUrl: boolean;
   emulationApplied: boolean;
+  cdpSuspendedForAuth: boolean;
   usesNativeDesktopUa: boolean;
   lastZoomFactor: number;
 }
@@ -70,12 +76,22 @@ export interface PageVisitEvent {
   isMetadataUpdate: boolean;
 }
 
+export interface PageReadyEvent {
+  url: string;
+  title: string;
+  favicon: string | null;
+  profileId: string;
+  viewportId: string;
+}
+
 export interface ViewportManagerOptions {
   hostWindow: BrowserWindow;
   sessionManager: SessionManager;
   cdpNetwork: ICdpNetworkManager;
   /** Clean native Chromium desktop User-Agent without Electron/ app tokens */
   nativeDesktopUserAgent?: string;
+  /** Optional isolated-world autofill preload (exposes zero APIs to web pages) */
+  autofillPreloadPath?: string;
   /** Initial default search engine for address-bar searches */
   searchEngine?: SearchEngineId;
 }
@@ -230,9 +246,15 @@ export class ViewportManager {
   private readonly sessionManager: SessionManager;
   private readonly cdpNetwork: ICdpNetworkManager;
   private readonly nativeDesktopUserAgent: string;
+  private readonly reducedAuthUserAgent: string;
+  private readonly autofillPreloadPath: string | null;
   private searchEngine: SearchEngineId;
   private readonly tabs = new Map<string, ManagedTab>();
   private readonly viewports = new Map<string, ManagedViewport>();
+  private readonly webContentsContext = new WeakMap<
+    Electron.WebContents,
+    { viewportId: string; profileId: string }
+  >();
   private activeTabId: string | null = null;
   private syncNavigation = false;
   private syncScroll = false;
@@ -256,6 +278,9 @@ export class ViewportManager {
   private readonly pageVisitListeners = new Set<
     (event: PageVisitEvent) => void
   >();
+  private readonly pageReadyListeners = new Set<
+    (event: PageReadyEvent) => void
+  >();
 
   constructor(options: ViewportManagerOptions) {
     this.hostWindow = options.hostWindow;
@@ -264,7 +289,64 @@ export class ViewportManager {
     this.nativeDesktopUserAgent =
       options.nativeDesktopUserAgent ??
       buildNativeDesktopUserAgent(undefined, process.versions.chrome);
+    this.reducedAuthUserAgent = buildReducedChromeUserAgent(
+      process.versions.chrome,
+      process.platform,
+    );
+    this.autofillPreloadPath =
+      options.autofillPreloadPath && fsSync.existsSync(options.autofillPreloadPath)
+        ? options.autofillPreloadPath
+        : null;
     this.searchEngine = options.searchEngine ?? 'google';
+  }
+
+  /**
+   * Resolves the owning `{ viewportId, profileId }` for any managed WebContentsView
+   * or OAuth popup BrowserWindow — used by Main IPC to enforce strict sender verification.
+   */
+  resolveWebContentsContext(
+    wc: Electron.WebContents,
+  ): { viewportId: string; profileId: string } | null {
+    const direct = this.webContentsContext.get(wc);
+    if (direct) {
+      const vp = this.viewports.get(direct.viewportId);
+      if (vp && !vp.disposed) {
+        return { viewportId: vp.id, profileId: vp.state.profileId };
+      }
+      return direct;
+    }
+    for (const vp of this.viewports.values()) {
+      if (!vp.disposed && vp.view && vp.view.webContents === wc) {
+        return { viewportId: vp.id, profileId: vp.state.profileId };
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Sends a single user-approved credential to the viewport's isolated-world autofill
+   * script to populate the active login form.
+   */
+  fillCredentialInViewport(
+    viewportId: string,
+    username: string,
+    password: string,
+  ): boolean {
+    const managed = this.viewports.get(viewportId);
+    const wc = managed?.view?.webContents;
+    if (!managed || managed.disposed || !wc || wc.isDestroyed()) {
+      return false;
+    }
+    try {
+      wc.send(IPC_CHANNELS.PASSWORD_INTERNAL_APPLY_FILL, {
+        username,
+        password,
+      });
+      wc.focus();
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   setSearchEngine(engine: SearchEngineId): void {
@@ -280,6 +362,39 @@ export class ViewportManager {
     return () => {
       this.pageVisitListeners.delete(listener);
     };
+  }
+
+  onPageReady(listener: (event: PageReadyEvent) => void): () => void {
+    this.pageReadyListeners.add(listener);
+    return () => {
+      this.pageReadyListeners.delete(listener);
+    };
+  }
+
+  private emitPageReady(managed: ManagedViewport): void {
+    const url = managed.state.url;
+    if (
+      !managed.hasNavigatedToRealUrl ||
+      managed.state.loadFailed ||
+      !url ||
+      !isAllowedNavigationUrl(url)
+    ) {
+      return;
+    }
+    const evt: PageReadyEvent = {
+      url,
+      title: managed.state.title || url,
+      favicon: managed.state.favicon ?? null,
+      profileId: managed.state.profileId,
+      viewportId: managed.id,
+    };
+    for (const listener of this.pageReadyListeners) {
+      try {
+        listener(evt);
+      } catch {
+        // Isolate subscriber errors
+      }
+    }
   }
 
   private emitPageVisited(
@@ -946,10 +1061,13 @@ export class ViewportManager {
     // SECURITY INVARIANT:
     // - Uses strictly WebContentsView (never BrowserView or <webview>)
     // - sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true
-    // - NO preload script attached to untrusted navigation views
+    // - Optional autofill preload runs strictly in Chromium's isolated world and exposes ZERO globals to web pages
     return new WebContentsView({
       webPreferences: {
         session: isolatedSession,
+        ...(this.autofillPreloadPath
+          ? { preload: this.autofillPreloadPath }
+          : {}),
         sandbox: true,
         contextIsolation: true,
         nodeIntegration: false,
@@ -1014,6 +1132,10 @@ export class ViewportManager {
         }
 
         managed.view = createdView;
+        this.webContentsContext.set(createdView.webContents, {
+          viewportId: managed.id,
+          profileId: managed.state.profileId,
+        });
         await this.bootstrapEmptyRendererTarget(createdView);
 
         if (managed.disposed) {
@@ -1023,7 +1145,11 @@ export class ViewportManager {
         }
 
         this.wireViewEvents(managed, createdView);
-        await this.attachAndEmulate(managed, createdView);
+        if (isProtectedAuthUrl(managed.state.url)) {
+          this.suspendCdpForProtectedAuth(managed);
+        } else {
+          await this.attachAndEmulate(managed, createdView);
+        }
 
         if (managed.disposed) {
           managed.view = null;
@@ -1110,7 +1236,7 @@ export class ViewportManager {
       this.handleShortcutAction(action, id);
     });
 
-    // Strict URL allowlist on navigation & redirects
+    // Strict URL allowlist on navigation & redirects + automatic CDP detach on protected auth hosts
     wc.on('will-navigate', (event, url) => {
       if (!isAllowedNavigationUrl(url)) {
         event.preventDefault();
@@ -1118,6 +1244,10 @@ export class ViewportManager {
         managed.state.lastError = reason;
         this.emitBlocked(id, url, reason);
         this.emitState();
+        return;
+      }
+      if (isProtectedAuthUrl(url)) {
+        this.suspendCdpForProtectedAuth(managed);
       }
     });
 
@@ -1128,16 +1258,70 @@ export class ViewportManager {
         managed.state.lastError = reason;
         this.emitBlocked(id, url, reason);
         this.emitState();
+        return;
+      }
+      if (isProtectedAuthUrl(url)) {
+        this.suspendCdpForProtectedAuth(managed);
       }
     });
 
-    // Open allowed `target="_blank"` links in a NEW TAB instead of overwriting current tab
-    wc.setWindowOpenHandler(({ url }) => {
-      if (!isAllowedNavigationUrl(url)) {
+    // Preserve real OAuth/SSO popups (`window.opener` + shared isolated profile session)
+    // while routing normal `<a target="_blank">` links to a new NavEasy tab!
+    wc.setWindowOpenHandler(({ url, disposition, features }) => {
+      const hasPopupGeometry = /\b(width|height|popup)\b/i.test(features || '');
+      const isBlankPopupInit =
+        url === 'about:blank' &&
+        (disposition === 'new-window' || hasPopupGeometry);
+
+      if (!isBlankPopupInit && !isAllowedNavigationUrl(url)) {
         const reason = `Popup bloqueado para esquema não permitido: ${url}`;
         this.emitBlocked(id, url, reason);
         return { action: 'deny' };
       }
+
+      const shouldAllowRealPopup =
+        isBlankPopupInit ||
+        disposition === 'new-window' ||
+        hasPopupGeometry ||
+        isOAuthPopupUrl(url);
+
+      if (shouldAllowRealPopup) {
+        const wMatch = /\bwidth\s*=\s*(\d+)/i.exec(features || '');
+        const hMatch = /\bheight\s*=\s*(\d+)/i.exec(features || '');
+        const popupW = wMatch
+          ? Math.max(380, Math.min(1200, Number(wMatch[1])))
+          : 540;
+        const popupH = hMatch
+          ? Math.max(460, Math.min(960, Number(hMatch[1])))
+          : 680;
+        const profileSession = this.sessionManager.getSessionForProfile(
+          managed.state.profileId,
+        ) as unknown as Session;
+
+        return {
+          action: 'allow',
+          overrideBrowserWindowOptions: {
+            parent: this.hostWindow,
+            width: popupW,
+            height: popupH,
+            autoHideMenuBar: true,
+            backgroundColor: '#0A0A0D',
+            webPreferences: {
+              session: profileSession,
+              ...(this.autofillPreloadPath
+                ? { preload: this.autofillPreloadPath }
+                : {}),
+              sandbox: true,
+              contextIsolation: true,
+              nodeIntegration: false,
+              webSecurity: true,
+              allowRunningInsecureContent: false,
+              webviewTag: false,
+            },
+          },
+        };
+      }
+
       void this.createTab({ url, profileId: managed.state.profileId }).catch(
         (err) => {
           console.error('[NavEasy] Failed to open new tab from link:', err);
@@ -1146,9 +1330,58 @@ export class ViewportManager {
       return { action: 'deny' };
     });
 
+    // Lock down newly created OAuth/SSO popup windows (no CDP attached, clean UA, URL allowlist)
+    wc.on('did-create-window', (childWin, details) => {
+      const childWc = childWin.webContents;
+      this.webContentsContext.set(childWc, {
+        viewportId: managed.id,
+        profileId: managed.state.profileId,
+      });
+      childWin.setMenuBarVisibility(false);
+      childWc.setUserAgent(
+        isProtectedAuthUrl(details.url)
+          ? this.reducedAuthUserAgent
+          : this.nativeDesktopUserAgent,
+      );
+      childWc.on('will-attach-webview', (ev) => {
+        ev.preventDefault();
+      });
+      childWc.on('will-navigate', (ev, targetUrl) => {
+        if (!isAllowedNavigationUrl(targetUrl)) {
+          ev.preventDefault();
+          return;
+        }
+        if (isProtectedAuthUrl(targetUrl)) {
+          childWc.setUserAgent(this.reducedAuthUserAgent);
+        }
+      });
+      childWc.on('will-redirect', (ev, targetUrl) => {
+        if (!isAllowedNavigationUrl(targetUrl)) {
+          ev.preventDefault();
+          return;
+        }
+        if (isProtectedAuthUrl(targetUrl)) {
+          childWc.setUserAgent(this.reducedAuthUserAgent);
+        }
+      });
+      childWc.setWindowOpenHandler(({ url: nestedUrl }) => {
+        if (!isAllowedNavigationUrl(nestedUrl)) {
+          return { action: 'deny' };
+        }
+        void this.createTab({
+          url: nestedUrl,
+          profileId: managed.state.profileId,
+        }).catch(() => {});
+        return { action: 'deny' };
+      });
+    });
+
     // Re-apply zoomFactor across cross-origin navigations (Chromium resets zoom per origin!)
-    wc.on('did-start-navigation', (_event, _url, _isInPlace, isMainFrame) => {
+    wc.on('did-start-navigation', (_event, url, _isInPlace, isMainFrame) => {
       if (managed.disposed || !isMainFrame) return;
+      if (isProtectedAuthUrl(url)) {
+        this.suspendCdpForProtectedAuth(managed);
+      }
       this.applyZoomFactor(managed);
     });
 
@@ -1176,6 +1409,7 @@ export class ViewportManager {
       managed.state.isLoading = false;
       this.refreshNavCapabilities(managed);
       this.emitState();
+      this.emitPageReady(managed);
     });
 
     wc.on('page-title-updated', (_event, title) => {
@@ -1215,6 +1449,11 @@ export class ViewportManager {
       managed.state.url = url;
       managed.state.loadFailed = false;
       managed.state.lastError = null;
+      if (isProtectedAuthUrl(url)) {
+        this.suspendCdpForProtectedAuth(managed);
+      } else if (managed.cdpSuspendedForAuth && managed.view) {
+        this.resumeCdpAfterProtectedAuth(managed);
+      }
       this.applyZoomFactor(managed);
       this.refreshNavCapabilities(managed);
       this.applyVisibilityAndBounds(managed);
@@ -1299,12 +1538,44 @@ export class ViewportManager {
     }
   }
 
+  /**
+   * Detaches CDP debugger (`wc.debugger`) while visiting sensitive identity providers
+   * (Google, Microsoft, Apple) so `Runtime.enable` never triggers `/v3/signin/rejected`
+   * anti-automation checks or captures credentials in DevTools network logs.
+   */
+  private suspendCdpForProtectedAuth(managed: ManagedViewport): void {
+    const view = managed.view;
+    managed.cdpSuspendedForAuth = true;
+    managed.emulationApplied = false;
+    this.cdpNetwork.detachViewport(managed.id);
+    if (view && !view.webContents.isDestroyed() && managed.usesNativeDesktopUa) {
+      try {
+        view.webContents.setUserAgent(this.reducedAuthUserAgent);
+      } catch {
+        // Ignore if webContents tearing down
+      }
+    }
+  }
+
+  private resumeCdpAfterProtectedAuth(managed: ManagedViewport): void {
+    if (!managed.cdpSuspendedForAuth || managed.disposed) return;
+    const view = managed.view;
+    managed.cdpSuspendedForAuth = false;
+    if (!view || view.webContents.isDestroyed()) return;
+    try {
+      view.webContents.setUserAgent(managed.state.userAgent);
+    } catch {
+      // Ignore
+    }
+    void this.attachAndEmulate(managed, view);
+  }
+
   private async attachAndEmulate(
     managed: ManagedViewport,
     view: WebContentsView,
   ): Promise<void> {
     const wc = view.webContents;
-    if (managed.disposed || wc.isDestroyed()) return;
+    if (managed.disposed || wc.isDestroyed() || managed.cdpSuspendedForAuth) return;
 
     wc.setUserAgent(managed.state.userAgent);
 
@@ -1546,6 +1817,7 @@ export class ViewportManager {
       disposed: false,
       hasNavigatedToRealUrl: false,
       emulationApplied: false,
+      cdpSuspendedForAuth: false,
       usesNativeDesktopUa: spec.usesNativeDesktopUa,
       lastZoomFactor: 1,
     };
@@ -1743,6 +2015,7 @@ export class ViewportManager {
       disposed: false,
       hasNavigatedToRealUrl: false,
       emulationApplied: false,
+      cdpSuspendedForAuth: false,
       usesNativeDesktopUa: oldManaged.usesNativeDesktopUa,
       lastZoomFactor: preservedZoom,
     };
@@ -1838,16 +2111,25 @@ export class ViewportManager {
     const view = await this.ensureViewInitialized(managed);
     if (!view || managed.disposed || view.webContents.isDestroyed()) return;
 
-    // Ensure CDP domains & emulation are active before firing the navigation
-    if (typeof this.cdpNetwork.ensureDomainsEnabled === 'function') {
-      try {
-        await this.cdpNetwork.ensureDomainsEnabled(managed.id);
-      } catch {
-        // Non-fatal: proceed with navigation
+    // Detach CDP on sensitive identity providers (e.g. Google Sign-In); re-attach on regular sites
+    if (isProtectedAuthUrl(normalizedUrl)) {
+      this.suspendCdpForProtectedAuth(managed);
+    } else {
+      if (managed.cdpSuspendedForAuth) {
+        managed.cdpSuspendedForAuth = false;
+        await this.attachAndEmulate(managed, view);
       }
-    }
-    if (!managed.emulationApplied) {
-      await this.applyEmulation(managed);
+      // Ensure CDP domains & emulation are active before firing the navigation
+      if (typeof this.cdpNetwork.ensureDomainsEnabled === 'function') {
+        try {
+          await this.cdpNetwork.ensureDomainsEnabled(managed.id);
+        } catch {
+          // Non-fatal: proceed with navigation
+        }
+      }
+      if (!managed.emulationApplied) {
+        await this.applyEmulation(managed);
+      }
     }
 
     try {
@@ -2076,6 +2358,72 @@ export class ViewportManager {
         ok: false,
         error: err instanceof Error ? err.message : String(err),
       };
+    }
+  }
+
+  /**
+   * Silently captures a compact 16:10 JPEG thumbnail (360×225) of a live visible viewport
+   * for Chrome-style bookmark preview cards on the Start Page.
+   */
+  async captureViewportThumbnail(
+    viewportId: string,
+    expectedUrl?: string,
+  ): Promise<Buffer | null> {
+    const managed = this.viewports.get(viewportId);
+    const wc = managed?.view?.webContents;
+    if (
+      !managed ||
+      managed.disposed ||
+      !wc ||
+      wc.isDestroyed() ||
+      !managed.hasNavigatedToRealUrl ||
+      managed.state.loadFailed ||
+      managed.state.isLoading ||
+      !managed.attachedToHost ||
+      !managed.bounds?.visible ||
+      managed.bounds.width < 120 ||
+      managed.bounds.height < 80
+    ) {
+      return null;
+    }
+
+    const currentUrl = managed.state.url;
+    if (!currentUrl || !isAllowedNavigationUrl(currentUrl)) {
+      return null;
+    }
+    if (expectedUrl && currentUrl !== expectedUrl) {
+      return null;
+    }
+
+    try {
+      const captured = await wc.capturePage();
+      if (!captured || captured.isEmpty()) return null;
+      const size = captured.getSize();
+      if (size.width < 40 || size.height < 40) return null;
+
+      // Crop cleanly to 16:10 anchored at top (y=0) so hero/header content stays crisp without stretching
+      const targetRatio = 16 / 10;
+      const srcRatio = size.width / size.height;
+      let cropped = captured;
+      if (srcRatio < targetRatio - 0.04) {
+        const cropH = Math.max(1, Math.min(size.height, Math.round(size.width / targetRatio)));
+        cropped = captured.crop({ x: 0, y: 0, width: size.width, height: cropH });
+      } else if (srcRatio > targetRatio + 0.04) {
+        const cropW = Math.max(1, Math.min(size.width, Math.round(size.height * targetRatio)));
+        const cropX = Math.max(0, Math.round((size.width - cropW) / 2));
+        cropped = captured.crop({ x: cropX, y: 0, width: cropW, height: size.height });
+      }
+
+      const resized = cropped.resize({
+        width: 360,
+        height: 225,
+        quality: 'good',
+      });
+      if (resized.isEmpty()) return null;
+      const jpeg = resized.toJPEG(76);
+      return jpeg.length >= 32 ? jpeg : null;
+    } catch {
+      return null;
     }
   }
 

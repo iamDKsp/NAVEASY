@@ -14,6 +14,7 @@ import {
   type ConsoleEntry,
   type CreateBookmarkInput,
   type CreateMockRuleInput,
+  type CreatePasswordInput,
   type CreateProfileInput,
   type CreateTabInput,
   type CreateViewportInput,
@@ -33,6 +34,10 @@ import {
   type NetworkEntry,
   type NetworkHeader,
   type OmniboxSuggestion,
+  type PasswordImportResult,
+  type PasswordManagerSettings,
+  type PasswordVaultSnapshot,
+  type PendingPasswordPrompt,
   type Profile,
   type ProfileKind,
   type ProxyConfig,
@@ -52,6 +57,8 @@ import {
   type RemoteWhiteboardStroke,
   type ReplayRequestInput,
   type ReplayRequestResult,
+  type SavedPasswordItem,
+  type SavedPasswordSecret,
   type ScreenshotMode,
   type ScreenshotResult,
   type SearchEngineId,
@@ -65,6 +72,7 @@ import {
   type TowerHookInstallResult,
   type TowerRuntimeConfig,
   type UpdateMockRuleInput,
+  type UpdatePasswordInput,
   type ViewportBoundsRect,
   type ViewportPresetId,
   type ViewportState,
@@ -229,6 +237,29 @@ export const IPC_CHANNELS = {
   TOWER_INSTALL_HOOKS: 'naveasy:tower:install-hooks',
   TOWER_UNINSTALL_HOOKS: 'naveasy:tower:uninstall-hooks',
 
+  // Password Manager (Encrypted Vault, Auto-Save Prompt & Autofill)
+  PASSWORDS_GET_VAULT: 'naveasy:passwords:get-vault',
+  PASSWORDS_ADD: 'naveasy:passwords:add',
+  PASSWORDS_UPDATE: 'naveasy:passwords:update',
+  PASSWORDS_REMOVE: 'naveasy:passwords:remove',
+  PASSWORDS_REVEAL: 'naveasy:passwords:reveal',
+  PASSWORDS_COPY: 'naveasy:passwords:copy',
+  PASSWORDS_FILL_IN_VIEWPORT: 'naveasy:passwords:fill-in-viewport',
+  PASSWORDS_ADD_NEVER_SAVE: 'naveasy:passwords:add-never-save',
+  PASSWORDS_REMOVE_NEVER_SAVE: 'naveasy:passwords:remove-never-save',
+  PASSWORDS_UPDATE_SETTINGS: 'naveasy:passwords:update-settings',
+  PASSWORDS_PROMPT_RESOLVE: 'naveasy:passwords:prompt-resolve',
+  PASSWORDS_IMPORT_CSV: 'naveasy:passwords:import-csv',
+  PASSWORDS_EXPORT_CSV: 'naveasy:passwords:export-csv',
+  PASSWORDS_GENERATE: 'naveasy:passwords:generate',
+
+  // Internal Sandboxed Viewport Autofill Channels (strictly verified to managed WebContentsView)
+  PASSWORD_INTERNAL_QUERY: 'naveasy:pw-internal:query',
+  PASSWORD_INTERNAL_FILL: 'naveasy:pw-internal:fill',
+  PASSWORD_INTERNAL_CAPTURE: 'naveasy:pw-internal:capture',
+  PASSWORD_INTERNAL_USERNAME_HINT: 'naveasy:pw-internal:username-hint',
+  PASSWORD_INTERNAL_APPLY_FILL: 'naveasy:pw-internal:apply-fill',
+
   // Events (Main -> Renderer)
   EVENT_VIEWPORTS_CHANGED: 'naveasy:event:viewports-changed',
   EVENT_PROFILES_CHANGED: 'naveasy:event:profiles-changed',
@@ -257,6 +288,8 @@ export const IPC_CHANNELS = {
   EVENT_REMOTE_SECURITY_ESCAPE: 'naveasy:event:remote-security-escape',
   EVENT_UPDATE_STATE: 'naveasy:event:update-state',
   EVENT_TOWER_STATUS: 'naveasy:event:tower-status',
+  EVENT_PASSWORDS_CHANGED: 'naveasy:event:passwords-changed',
+  EVENT_PASSWORD_PROMPT: 'naveasy:event:password-prompt',
 } as const;
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS];
@@ -393,6 +426,123 @@ export function buildNativeDesktopUserAgent(
 
   const ver = cleanChromeVer ?? '136.0.0.0';
   return `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${ver} Safari/537.36`;
+}
+
+const PROTECTED_AUTH_HOSTS = new Set([
+  'accounts.google.com',
+  'accounts.youtube.com',
+  'myaccount.google.com',
+  'login.microsoftonline.com',
+  'login.live.com',
+  'appleid.apple.com',
+  'idmsa.apple.com',
+]);
+
+/**
+ * Returns true for sensitive identity-provider hosts where an attached CDP debugger
+ * (`Runtime.enable` / `Network.enable`) would either trigger anti-automation login
+ * rejections (e.g. Google `/v3/signin/rejected`) or expose credentials in DevTools logs.
+ */
+export function isProtectedAuthUrl(rawUrl: string): boolean {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (PROTECTED_AUTH_HOSTS.has(host)) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Returns true when a URL looks like a third-party OAuth/SSO popup flow that
+ * commonly depends on `window.opener` / `postMessage` back to the initiating tab.
+ */
+export function isOAuthPopupUrl(rawUrl: string): boolean {
+  if (isProtectedAuthUrl(rawUrl)) return true;
+  try {
+    const parsed = new URL(rawUrl);
+    const host = parsed.hostname.toLowerCase();
+    const p = parsed.pathname.toLowerCase();
+    if (
+      host.endsWith('.auth0.com') ||
+      host.endsWith('.okta.com') ||
+      host === 'id.atlassian.com' ||
+      host === 'auth.atlassian.com'
+    ) {
+      return true;
+    }
+    if (
+      p.includes('/oauth') ||
+      p.includes('/authorize') ||
+      p.includes('/signin') ||
+      p.includes('/login/oauth') ||
+      p.includes('/saml')
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Builds Chrome's standard reduced desktop User-Agent (`Chrome/<major>.0.0.0`)
+ * used by real Google Chrome on auth endpoints.
+ */
+export function buildReducedChromeUserAgent(
+  chromeVersion?: string,
+  platform: string = typeof process !== 'undefined' ? process.platform : 'win32',
+): string {
+  const majorMatch =
+    typeof chromeVersion === 'string'
+      ? /^(\d+)/.exec(chromeVersion.trim())
+      : null;
+  const major = majorMatch ? majorMatch[1] : '136';
+  const osToken =
+    platform === 'darwin'
+      ? 'Macintosh; Intel Mac OS X 10_15_7'
+      : platform === 'linux'
+        ? 'X11; Linux x86_64'
+        : 'Windows NT 10.0; Win64; x64';
+  return `Mozilla/5.0 (${osToken}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`;
+}
+
+/**
+ * Builds coherent `Sec-CH-UA` Client Hints headers matching real Google Chrome
+ * for the live Chromium version.
+ */
+export function buildChromeClientHintsHeaders(
+  chromeVersion?: string,
+  platform: string = typeof process !== 'undefined' ? process.platform : 'win32',
+): {
+  secChUa: string;
+  secChUaFullVersionList: string;
+  secChUaPlatform: string;
+  secChUaMobile: string;
+} {
+  const cleanFull =
+    typeof chromeVersion === 'string' &&
+    /^\d+(?:\.\d+){1,3}$/.test(chromeVersion.trim())
+      ? chromeVersion.trim()
+      : '136.0.0.0';
+  const major = cleanFull.split('.')[0] || '136';
+  const platLabel =
+    platform === 'darwin'
+      ? '"macOS"'
+      : platform === 'linux'
+        ? '"Linux"'
+        : '"Windows"';
+
+  return {
+    secChUa: `"Chromium";v="${major}", "Google Chrome";v="${major}", "Not:A-Brand";v="99"`,
+    secChUaFullVersionList: `"Chromium";v="${cleanFull}", "Google Chrome";v="${cleanFull}", "Not:A-Brand";v="99.0.0.0"`,
+    secChUaPlatform: platLabel,
+    secChUaMobile: '?0',
+  };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -1586,12 +1736,36 @@ export function validateBookmarkInput(
     desc = trimmedDesc || undefined;
   }
 
+  let faviconUrl: string | undefined;
+  if (raw.faviconUrl !== undefined && raw.faviconUrl !== null && raw.faviconUrl !== '') {
+    if (
+      typeof raw.faviconUrl !== 'string' ||
+      !isAllowedNavigationUrl(raw.faviconUrl.trim())
+    ) {
+      return { ok: false, error: 'Bookmark faviconUrl must be a valid http(s) URL' };
+    }
+    faviconUrl = raw.faviconUrl.trim();
+  }
+
+  let sourceViewportId: string | undefined;
+  if (
+    raw.sourceViewportId !== undefined &&
+    raw.sourceViewportId !== null &&
+    raw.sourceViewportId !== ''
+  ) {
+    const vpRes = validateId(raw.sourceViewportId, 'sourceViewportId');
+    if (!vpRes.ok) return vpRes;
+    sourceViewportId = vpRes.value;
+  }
+
   return {
     ok: true,
     value: {
       label,
       url: urlRes.value,
       ...(desc ? { desc } : {}),
+      ...(faviconUrl ? { faviconUrl } : {}),
+      ...(sourceViewportId ? { sourceViewportId } : {}),
     },
   };
 }
@@ -2205,6 +2379,259 @@ export function validateRemoteInputPayload(
   }
 }
 
+// ============================================================================
+// Password Manager Validators
+// ============================================================================
+
+export function validateCreatePasswordInput(
+  raw: unknown,
+): ValidationResult<CreatePasswordInput> {
+  if (!isRecord(raw)) {
+    return { ok: false, error: 'Password payload must be an object' };
+  }
+
+  let profileId: string | undefined;
+  if (raw.profileId !== undefined && raw.profileId !== null) {
+    const pid = validateId(raw.profileId, 'profileId');
+    if (!pid.ok) return pid;
+    profileId = pid.value;
+  }
+
+  const urlCheck = validateNavigationUrl(raw.url, {
+    allowBareLocalhost: true,
+    allowBareDomains: true,
+    allowSearchFallback: false,
+  });
+  if (!urlCheck.ok) {
+    return { ok: false, error: `URL inválida: ${urlCheck.error}` };
+  }
+
+  if (typeof raw.username !== 'string') {
+    return { ok: false, error: 'Usuário deve ser texto' };
+  }
+  const username = raw.username.replace(CONTROL_CHARS_RE, '').trim();
+  if (username.length > 256) {
+    return { ok: false, error: 'Usuário excede 256 caracteres' };
+  }
+
+  if (typeof raw.password !== 'string') {
+    return { ok: false, error: 'Senha deve ser texto' };
+  }
+  if (raw.password.length === 0) {
+    return { ok: false, error: 'A senha não pode estar vazia' };
+  }
+  if (raw.password.length > 1024) {
+    return { ok: false, error: 'A senha excede o limite de 1024 caracteres' };
+  }
+
+  let siteName: string | undefined;
+  if (raw.siteName !== undefined && raw.siteName !== null) {
+    if (typeof raw.siteName !== 'string') {
+      return { ok: false, error: 'Nome do site deve ser texto' };
+    }
+    const cleanSite = raw.siteName.replace(CONTROL_CHARS_RE, '').trim().slice(0, 80);
+    if (cleanSite) siteName = cleanSite;
+  }
+
+  let note: string | undefined;
+  if (raw.note !== undefined && raw.note !== null) {
+    if (typeof raw.note !== 'string') {
+      return { ok: false, error: 'Observação deve ser texto' };
+    }
+    const cleanNote = raw.note.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim().slice(0, 500);
+    if (cleanNote) note = cleanNote;
+  }
+
+  return {
+    ok: true,
+    value: {
+      ...(profileId ? { profileId } : {}),
+      url: urlCheck.value,
+      ...(siteName ? { siteName } : {}),
+      username,
+      password: raw.password,
+      ...(note ? { note } : {}),
+    },
+  };
+}
+
+export function validateUpdatePasswordInput(
+  raw: unknown,
+): ValidationResult<UpdatePasswordInput> {
+  if (!isRecord(raw)) {
+    return { ok: false, error: 'Password update payload must be an object' };
+  }
+
+  const idCheck = validateId(raw.id, 'id');
+  if (!idCheck.ok) return idCheck;
+
+  const out: UpdatePasswordInput = { id: idCheck.value };
+
+  if (raw.url !== undefined) {
+    const urlCheck = validateNavigationUrl(raw.url, {
+      allowBareLocalhost: true,
+      allowBareDomains: true,
+      allowSearchFallback: false,
+    });
+    if (!urlCheck.ok) {
+      return { ok: false, error: `URL inválida: ${urlCheck.error}` };
+    }
+    out.url = urlCheck.value;
+  }
+
+  if (raw.siteName !== undefined) {
+    if (typeof raw.siteName !== 'string') {
+      return { ok: false, error: 'Nome do site deve ser texto' };
+    }
+    out.siteName = raw.siteName.replace(CONTROL_CHARS_RE, '').trim().slice(0, 80);
+  }
+
+  if (raw.username !== undefined) {
+    if (typeof raw.username !== 'string') {
+      return { ok: false, error: 'Usuário deve ser texto' };
+    }
+    const cleanUser = raw.username.replace(CONTROL_CHARS_RE, '').trim();
+    if (cleanUser.length > 256) {
+      return { ok: false, error: 'Usuário excede 256 caracteres' };
+    }
+    out.username = cleanUser;
+  }
+
+  if (raw.password !== undefined) {
+    if (typeof raw.password !== 'string') {
+      return { ok: false, error: 'Senha deve ser texto' };
+    }
+    if (raw.password.length === 0) {
+      return { ok: false, error: 'A senha não pode estar vazia' };
+    }
+    if (raw.password.length > 1024) {
+      return { ok: false, error: 'A senha excede o limite de 1024 caracteres' };
+    }
+    out.password = raw.password;
+  }
+
+  if (raw.note !== undefined) {
+    if (typeof raw.note !== 'string') {
+      return { ok: false, error: 'Observação deve ser texto' };
+    }
+    out.note = raw.note
+      .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
+      .trim()
+      .slice(0, 500);
+  }
+
+  return { ok: true, value: out };
+}
+
+export function validatePasswordSettingsPatch(
+  raw: unknown,
+): ValidationResult<Partial<PasswordManagerSettings>> {
+  if (!isRecord(raw)) {
+    return { ok: false, error: 'Password settings patch must be an object' };
+  }
+  const patch: Partial<PasswordManagerSettings> = {};
+  if (raw.offerToSave !== undefined) {
+    if (typeof raw.offerToSave !== 'boolean') {
+      return { ok: false, error: 'offerToSave must be a boolean' };
+    }
+    patch.offerToSave = raw.offerToSave;
+  }
+  if (raw.autoFillEnabled !== undefined) {
+    if (typeof raw.autoFillEnabled !== 'boolean') {
+      return { ok: false, error: 'autoFillEnabled must be a boolean' };
+    }
+    patch.autoFillEnabled = raw.autoFillEnabled;
+  }
+  if (Object.keys(patch).length === 0) {
+    return { ok: false, error: 'Password settings patch cannot be empty' };
+  }
+  return { ok: true, value: patch };
+}
+
+export function validatePasswordPromptResolution(raw: unknown): ValidationResult<{
+  promptId: string;
+  action: 'save' | 'never' | 'dismiss';
+  username?: string;
+  password?: string;
+  siteName?: string;
+}> {
+  if (!isRecord(raw)) {
+    return { ok: false, error: 'Prompt resolution payload must be an object' };
+  }
+  const pid = validateId(raw.promptId, 'promptId');
+  if (!pid.ok) return pid;
+
+  if (raw.action !== 'save' && raw.action !== 'never' && raw.action !== 'dismiss') {
+    return { ok: false, error: 'action must be save, never, or dismiss' };
+  }
+
+  let username: string | undefined;
+  if (raw.username !== undefined) {
+    if (typeof raw.username !== 'string' || raw.username.length > 256) {
+      return { ok: false, error: 'Invalid username' };
+    }
+    username = raw.username.replace(CONTROL_CHARS_RE, '').trim();
+  }
+
+  let password: string | undefined;
+  if (raw.password !== undefined) {
+    if (
+      typeof raw.password !== 'string' ||
+      raw.password.length === 0 ||
+      raw.password.length > 1024
+    ) {
+      return { ok: false, error: 'Invalid password' };
+    }
+    password = raw.password;
+  }
+
+  let siteName: string | undefined;
+  if (raw.siteName !== undefined) {
+    if (typeof raw.siteName !== 'string') {
+      return { ok: false, error: 'Invalid siteName' };
+    }
+    siteName = raw.siteName.replace(CONTROL_CHARS_RE, '').trim().slice(0, 80);
+  }
+
+  return {
+    ok: true,
+    value: {
+      promptId: pid.value,
+      action: raw.action,
+      ...(username !== undefined ? { username } : {}),
+      ...(password !== undefined ? { password } : {}),
+      ...(siteName !== undefined ? { siteName } : {}),
+    },
+  };
+}
+
+export function validatePasswordImportCsvInput(
+  raw: unknown,
+): ValidationResult<{ csvText: string; profileId?: string }> {
+  if (!isRecord(raw)) {
+    return { ok: false, error: 'CSV import payload must be an object' };
+  }
+  if (typeof raw.csvText !== 'string' || raw.csvText.trim().length === 0) {
+    return { ok: false, error: 'Conteúdo CSV não pode estar vazio' };
+  }
+  if (raw.csvText.length > 5 * 1024 * 1024) {
+    return { ok: false, error: 'Arquivo CSV excede o limite de 5 MB' };
+  }
+  let profileId: string | undefined;
+  if (raw.profileId !== undefined && raw.profileId !== null) {
+    const pid = validateId(raw.profileId, 'profileId');
+    if (!pid.ok) return pid;
+    profileId = pid.value;
+  }
+  return {
+    ok: true,
+    value: {
+      csvText: raw.csvText,
+      ...(profileId ? { profileId } : {}),
+    },
+  };
+}
+
 export interface NavEasyApi {
   // Bootstrap & Preferences
   getInitialState(): Promise<AppStateSnapshot>;
@@ -2508,6 +2935,36 @@ export interface NavEasyApi {
   installTowerHooks(): Promise<TowerHookInstallResult>;
   uninstallTowerHooks(): Promise<TowerHookInstallResult>;
 
+  // Password Manager (Encrypted Vault, Auto-Save Prompt & Autofill)
+  getPasswordVault(profileId?: string): Promise<PasswordVaultSnapshot>;
+  addPassword(input: CreatePasswordInput): Promise<SavedPasswordItem>;
+  updatePassword(input: UpdatePasswordInput): Promise<SavedPasswordItem>;
+  removePassword(id: string): Promise<{ ok: boolean }>;
+  revealPassword(id: string): Promise<SavedPasswordSecret | null>;
+  copyPassword(id: string): Promise<{ ok: boolean }>;
+  fillPasswordInViewport(
+    credentialId: string,
+    viewportId?: string,
+  ): Promise<{ ok: boolean; error?: string }>;
+  addNeverSaveSite(url: string, profileId?: string): Promise<{ ok: boolean }>;
+  removeNeverSaveSite(id: string): Promise<{ ok: boolean }>;
+  updatePasswordSettings(
+    patch: Partial<PasswordManagerSettings>,
+  ): Promise<PasswordManagerSettings>;
+  resolvePasswordPrompt(input: {
+    promptId: string;
+    action: 'save' | 'never' | 'dismiss';
+    username?: string;
+    password?: string;
+    siteName?: string;
+  }): Promise<{ ok: boolean; item?: SavedPasswordItem }>;
+  importPasswordsCsv(
+    csvText: string,
+    profileId?: string,
+  ): Promise<PasswordImportResult>;
+  exportPasswordsCsv(profileId?: string): Promise<ExportResult>;
+  generateStrongPassword(length?: number): Promise<string>;
+
   // Subscriptions (each returns unsubscribe cleanup function)
   onViewportsChanged(cb: (payload: TabStateUpdate) => void): () => void;
   onProfilesChanged(
@@ -2548,6 +3005,10 @@ export interface NavEasyApi {
   ): () => void;
   onUpdateStateChanged(cb: (state: AppUpdateState) => void): () => void;
   onTowerStatus(callback: (config: TowerRuntimeConfig) => void): () => void;
+  onPasswordsChanged(cb: (vault: PasswordVaultSnapshot) => void): () => void;
+  onPasswordPrompt(
+    cb: (prompt: PendingPasswordPrompt | null) => void,
+  ): () => void;
 }
 
 export interface NavEasySplashApi {

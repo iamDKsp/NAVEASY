@@ -342,6 +342,43 @@ const api: NavEasyApi = {
   uninstallTowerHooks: () =>
     ipcRenderer.invoke(IPC_CHANNELS.TOWER_UNINSTALL_HOOKS),
 
+  // Password Manager (Encrypted Vault, Auto-Save Prompt & Autofill)
+  getPasswordVault: (profileId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.PASSWORDS_GET_VAULT, profileId),
+  addPassword: (input) => ipcRenderer.invoke(IPC_CHANNELS.PASSWORDS_ADD, input),
+  updatePassword: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.PASSWORDS_UPDATE, input),
+  removePassword: (id) =>
+    ipcRenderer.invoke(IPC_CHANNELS.PASSWORDS_REMOVE, id),
+  revealPassword: (id) =>
+    ipcRenderer.invoke(IPC_CHANNELS.PASSWORDS_REVEAL, id),
+  copyPassword: (id) => ipcRenderer.invoke(IPC_CHANNELS.PASSWORDS_COPY, id),
+  fillPasswordInViewport: (credentialId, viewportId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.PASSWORDS_FILL_IN_VIEWPORT, {
+      credentialId,
+      viewportId,
+    }),
+  addNeverSaveSite: (url, profileId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.PASSWORDS_ADD_NEVER_SAVE, {
+      url,
+      profileId,
+    }),
+  removeNeverSaveSite: (id) =>
+    ipcRenderer.invoke(IPC_CHANNELS.PASSWORDS_REMOVE_NEVER_SAVE, id),
+  updatePasswordSettings: (patch) =>
+    ipcRenderer.invoke(IPC_CHANNELS.PASSWORDS_UPDATE_SETTINGS, patch),
+  resolvePasswordPrompt: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.PASSWORDS_PROMPT_RESOLVE, input),
+  importPasswordsCsv: (csvText, profileId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.PASSWORDS_IMPORT_CSV, {
+      csvText,
+      profileId,
+    }),
+  exportPasswordsCsv: (profileId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.PASSWORDS_EXPORT_CSV, profileId),
+  generateStrongPassword: (length) =>
+    ipcRenderer.invoke(IPC_CHANNELS.PASSWORDS_GENERATE, length),
+
   // Subscriptions
   onViewportsChanged: (cb) =>
     subscribe(IPC_CHANNELS.EVENT_VIEWPORTS_CHANGED, cb),
@@ -379,6 +416,9 @@ const api: NavEasyApi = {
     subscribe(IPC_CHANNELS.EVENT_REMOTE_SECURITY_ESCAPE, cb),
   onUpdateStateChanged: (cb) => subscribe(IPC_CHANNELS.EVENT_UPDATE_STATE, cb),
   onTowerStatus: (cb) => subscribe(IPC_CHANNELS.EVENT_TOWER_STATUS, cb),
+  onPasswordsChanged: (cb) =>
+    subscribe(IPC_CHANNELS.EVENT_PASSWORDS_CHANGED, cb),
+  onPasswordPrompt: (cb) => subscribe(IPC_CHANNELS.EVENT_PASSWORD_PROMPT, cb),
 };
 
 contextBridge.exposeInMainWorld('naveasy', api);

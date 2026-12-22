@@ -4,10 +4,13 @@ import {
   AppWindow,
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   CopyPlus,
   Download,
   Globe,
+  KeyRound,
   Loader2,
   Minus,
   Moon,
@@ -40,6 +43,7 @@ export interface TabBarProps {
   windowState: WindowState;
   preferences: AppPreferences;
   installedAppsCount: number;
+  savedPasswordsCount: number;
   remoteOnline: boolean;
   remoteActiveSessions: number;
   appVersion: string;
@@ -56,6 +60,7 @@ export interface TabBarProps {
   onUpdatePreferences: (patch: Partial<AppPreferences>) => void;
   onReplaySplash: () => void;
   onOpenWebApps: () => void;
+  onOpenPasswords: () => void;
   onOpenRemoteAccess: () => void;
   onCheckForUpdates: () => void;
   onInstallUpdate: () => void;
@@ -87,6 +92,7 @@ export const TabBar: React.FC<TabBarProps> = ({
   windowState,
   preferences,
   installedAppsCount,
+  savedPasswordsCount,
   remoteOnline,
   remoteActiveSessions,
   appVersion,
@@ -103,6 +109,7 @@ export const TabBar: React.FC<TabBarProps> = ({
   onUpdatePreferences,
   onReplaySplash,
   onOpenWebApps,
+  onOpenPasswords,
   onOpenRemoteAccess,
   onCheckForUpdates,
   onInstallUpdate,
@@ -111,6 +118,12 @@ export const TabBar: React.FC<TabBarProps> = ({
   const [brokenFavicons, setBrokenFavicons] = useState<Set<string>>(new Set());
   const [closingTabIds, setClosingTabIds] = useState<Set<string>>(new Set());
   const [brandMenuOpen, setBrandMenuOpen] = useState(false);
+  const [tabsMenuOpen, setTabsMenuOpen] = useState(false);
+  const [tabScrollState, setTabScrollState] = useState({
+    isOverflowing: false,
+    canScrollLeft: false,
+    canScrollRight: false,
+  });
   const closeTimersRef = useRef<Map<string, number>>(new Map());
   const tabsScrollRef = useRef<HTMLDivElement>(null);
 
@@ -118,28 +131,119 @@ export const TabBar: React.FC<TabBarProps> = ({
 
   const setMenuOpen = useCallback(
     (next: boolean) => {
+      if (next) {
+        setTabsMenuOpen(false);
+        onOverlayChange('tabs-menu', false);
+      }
       setBrandMenuOpen(next);
       onOverlayChange('brand-menu', next);
     },
     [onOverlayChange],
   );
 
+  const setAllTabsMenuOpen = useCallback(
+    (next: boolean) => {
+      if (next) {
+        setBrandMenuOpen(false);
+        onOverlayChange('brand-menu', false);
+      }
+      setTabsMenuOpen(next);
+      onOverlayChange('tabs-menu', next);
+    },
+    [onOverlayChange],
+  );
+
   useEffect(() => {
-    if (!brandMenuOpen) return;
+    if (!brandMenuOpen && !tabsMenuOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setMenuOpen(false);
+        if (brandMenuOpen) setMenuOpen(false);
+        if (tabsMenuOpen) setAllTabsMenuOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [brandMenuOpen, setMenuOpen]);
+  }, [brandMenuOpen, tabsMenuOpen, setMenuOpen, setAllTabsMenuOpen]);
 
   useEffect(() => {
     return () => {
       onOverlayChange('brand-menu', false);
+      onOverlayChange('tabs-menu', false);
     };
   }, [onOverlayChange]);
+
+  const syncTabScrollState = useCallback(() => {
+    const container = tabsScrollRef.current;
+    if (!container) return;
+    const maxScrollLeft = Math.max(
+      0,
+      container.scrollWidth - container.clientWidth,
+    );
+    const isOverflowing = maxScrollLeft > 1;
+    const canScrollLeft = isOverflowing && container.scrollLeft > 1;
+    const canScrollRight =
+      isOverflowing && container.scrollLeft < maxScrollLeft - 1;
+    setTabScrollState((prev) =>
+      prev.isOverflowing === isOverflowing &&
+      prev.canScrollLeft === canScrollLeft &&
+      prev.canScrollRight === canScrollRight
+        ? prev
+        : { isOverflowing, canScrollLeft, canScrollRight },
+    );
+  }, []);
+
+  useEffect(() => {
+    const container = tabsScrollRef.current;
+    if (!container) return;
+
+    const rafId = window.requestAnimationFrame(syncTabScrollState);
+    container.addEventListener('scroll', syncTabScrollState, { passive: true });
+    window.addEventListener('resize', syncTabScrollState);
+
+    const onWheel = (e: WheelEvent) => {
+      if (container.scrollWidth <= container.clientWidth + 1) return;
+      const delta =
+        Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      if (delta !== 0) {
+        e.preventDefault();
+        container.scrollLeft += delta;
+        syncTabScrollState();
+      }
+    };
+    container.addEventListener('wheel', onWheel, { passive: false });
+
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => {
+        syncTabScrollState();
+      });
+      ro.observe(container);
+      if (container.parentElement) {
+        ro.observe(container.parentElement);
+      }
+    }
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      container.removeEventListener('scroll', syncTabScrollState);
+      container.removeEventListener('wheel', onWheel);
+      window.removeEventListener('resize', syncTabScrollState);
+      ro?.disconnect();
+    };
+  }, [syncTabScrollState]);
+
+  const scrollTabsBy = useCallback(
+    (direction: 'left' | 'right') => {
+      const container = tabsScrollRef.current;
+      if (!container) return;
+      const step = Math.max(160, Math.round(container.clientWidth * 0.6));
+      container.scrollBy({
+        left: direction === 'left' ? -step : step,
+        behavior: 'smooth',
+      });
+    },
+    [],
+  );
 
   const profileMap = useMemo(() => {
     const map = new Map<string, Profile>();
@@ -177,14 +281,18 @@ export const TabBar: React.FC<TabBarProps> = ({
 
   useEffect(() => {
     const container = tabsScrollRef.current;
-    if (!container || !activeTabId) return;
-    const activeEl = container.querySelector(
-      `[data-tab-id="${CSS.escape(activeTabId)}"]`,
-    );
-    if (activeEl instanceof HTMLElement) {
-      activeEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    if (!container) return;
+    if (activeTabId) {
+      const activeEl = container.querySelector(
+        `[data-tab-id="${CSS.escape(activeTabId)}"]`,
+      );
+      if (activeEl instanceof HTMLElement) {
+        activeEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      }
     }
-  }, [activeTabId, tabs.length]);
+    const rafId = window.requestAnimationFrame(syncTabScrollState);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [activeTabId, tabs.length, closingTabIds.size, syncTabScrollState]);
 
   const markFaviconBroken = (url: string) => {
     setBrokenFavicons((prev) => {
@@ -222,10 +330,10 @@ export const TabBar: React.FC<TabBarProps> = ({
   return (
     <nav
       aria-label="Barra integrada de abas e janela"
-      className="app-drag-region grid h-10 shrink-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center border-b border-line bg-canvas pl-2.5 pr-0 select-none"
+      className="app-drag-region relative z-40 flex h-10 w-full min-w-0 shrink-0 items-center border-b border-line bg-canvas pl-2.5 pr-0 select-none"
     >
-      {/* Column 1 (Left): Opera-style Teltech Tower Logo + Tabs Strip + Left Drag Filler */}
-      <div className="flex h-full min-w-0 items-center">
+      {/* Left: Opera-style Teltech Tower Logo + Full-Width Adaptive Tabs Strip + Drag Filler */}
+      <div className="flex h-full min-w-0 flex-1 items-center">
         {/* Top-left Opera-style Tower Logo button */}
         <button
           type="button"
@@ -251,10 +359,49 @@ export const TabBar: React.FC<TabBarProps> = ({
           <BrandMark size="md" />
         </button>
 
-        {/* Tabs Strip */}
+        {/* Left tab-strip scroll button (shown only when tabs overflow) */}
+        {tabScrollState.isOverflowing && (
+          <button
+            type="button"
+            data-tab-scroll="left"
+            disabled={!tabScrollState.canScrollLeft}
+            onClick={() => scrollTabsBy('left')}
+            title="Rolar abas para a esquerda"
+            aria-label="Rolar abas para a esquerda"
+            className="app-no-drag mr-0.5 flex h-7 w-6 shrink-0 items-center justify-center rounded-md text-ink-muted transition hover:bg-elevated hover:text-ink disabled:cursor-default disabled:opacity-30"
+          >
+            <ChevronLeft className="h-3.5 w-3.5" />
+          </button>
+        )}
+
+        {/* Adaptive Tabs Strip — uses the full titlebar width and compresses cleanly before scrolling */}
         <div
           ref={tabsScrollRef}
-          className="tab-strip-scroll flex min-w-0 items-center gap-1 overflow-x-auto py-1"
+          style={
+            tabScrollState.canScrollLeft || tabScrollState.canScrollRight
+              ? {
+                  maskImage: `linear-gradient(to right, ${
+                    tabScrollState.canScrollLeft
+                      ? 'transparent 0px, black 16px'
+                      : 'black 0px'
+                  }, ${
+                    tabScrollState.canScrollRight
+                      ? 'black calc(100% - 16px), transparent 100%'
+                      : 'black 100%'
+                  })`,
+                  WebkitMaskImage: `linear-gradient(to right, ${
+                    tabScrollState.canScrollLeft
+                      ? 'transparent 0px, black 16px'
+                      : 'black 0px'
+                  }, ${
+                    tabScrollState.canScrollRight
+                      ? 'black calc(100% - 16px), transparent 100%'
+                      : 'black 100%'
+                  })`,
+                }
+              : undefined
+          }
+          className="tab-strip-scroll app-no-drag flex min-w-0 items-center gap-1 overflow-x-auto py-1"
         >
           {tabs.map((tab, index) => {
             const isActive = tab.id === activeTabId;
@@ -296,7 +443,7 @@ export const TabBar: React.FC<TabBarProps> = ({
                     requestAnimatedClose(tab.id);
                   }
                 }}
-                className={`app-no-drag group relative flex h-[30px] max-w-[220px] min-w-[112px] shrink-0 cursor-pointer items-center gap-1.5 overflow-hidden rounded-lg border px-2.5 text-xs transition-colors duration-150 ${
+                className={`app-no-drag group relative flex h-[30px] max-w-[216px] min-w-[104px] shrink grow-0 basis-[188px] cursor-pointer items-center gap-1.5 overflow-hidden rounded-lg border px-2 text-xs transition-colors duration-150 ${
                   isClosing ? 'tab-pill-closing' : 'tab-pill-enter'
                 } ${
                   isActive
@@ -378,10 +525,24 @@ export const TabBar: React.FC<TabBarProps> = ({
               </div>
             );
           })}
-
         </div>
 
-        {/* New Tab (+) button — pinned outside scroll container so it is always visible with 5+ tabs */}
+        {/* Right tab-strip scroll button (shown only when tabs overflow) */}
+        {tabScrollState.isOverflowing && (
+          <button
+            type="button"
+            data-tab-scroll="right"
+            disabled={!tabScrollState.canScrollRight}
+            onClick={() => scrollTabsBy('right')}
+            title="Rolar abas para a direita"
+            aria-label="Rolar abas para a direita"
+            className="app-no-drag ml-0.5 flex h-7 w-6 shrink-0 items-center justify-center rounded-md text-ink-muted transition hover:bg-elevated hover:text-ink disabled:cursor-default disabled:opacity-30"
+          >
+            <ChevronRight className="h-3.5 w-3.5" />
+          </button>
+        )}
+
+        {/* New Tab (+) button — pinned immediately after the tab strip */}
         <button
           type="button"
           onClick={onCreateTab}
@@ -393,62 +554,194 @@ export const TabBar: React.FC<TabBarProps> = ({
           <Plus className="h-4 w-4" />
         </button>
 
-        {/* Internal left drag filler */}
+        {/* All Open Tabs dropdown — appears automatically when tabs overflow so every tab is 1 click away */}
+        {(tabScrollState.isOverflowing || tabsMenuOpen) && (
+          <div className="app-no-drag relative ml-0.5 shrink-0">
+            <button
+              type="button"
+              data-tabs-menu-trigger="true"
+              aria-expanded={tabsMenuOpen}
+              aria-label={`Listar todas as ${tabs.length} abas abertas`}
+              title={`Todas as abas (${tabs.length})`}
+              onClick={() => setAllTabsMenuOpen(!tabsMenuOpen)}
+              className={`flex h-7 items-center gap-1 rounded-lg border px-1.5 font-mono text-[10.5px] font-semibold transition active:scale-95 ${
+                tabsMenuOpen
+                  ? 'border-accent-border bg-elevated text-ink ring-1 ring-accent/25'
+                  : 'border-line bg-surface/80 text-ink-muted hover:border-line-strong hover:bg-elevated hover:text-ink'
+              }`}
+            >
+              <span>{tabs.length}</span>
+              <ChevronDown
+                className={`h-3 w-3 transition-transform duration-150 ${
+                  tabsMenuOpen ? 'rotate-180 text-ink' : ''
+                }`}
+              />
+            </button>
+
+            {tabsMenuOpen && (
+              <>
+                <div
+                  className="fixed inset-0 z-40"
+                  onClick={() => setAllTabsMenuOpen(false)}
+                />
+                <div
+                  data-tabs-menu-popover="true"
+                  className="surface-popover absolute right-0 top-9 z-50 w-72 overflow-hidden rounded-xl border border-line-strong bg-surface"
+                >
+                  <div className="flex items-center justify-between border-b border-line px-3 py-2">
+                    <span className="text-[10.5px] font-semibold uppercase tracking-wider text-ink-muted">
+                      Abas abertas ({tabs.length})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAllTabsMenuOpen(false);
+                        onCreateTab();
+                      }}
+                      className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] font-medium text-ink-secondary transition hover:bg-elevated hover:text-ink"
+                    >
+                      <Plus className="h-3 w-3" />
+                      Nova
+                    </button>
+                  </div>
+                  <div className="max-h-80 space-y-0.5 overflow-y-auto p-1.5">
+                    {tabs.map((tab, index) => {
+                      const isActive = tab.id === activeTabId;
+                      const isClosing = closingTabIds.has(tab.id);
+                      const displayTitle = deriveTabDisplayTitle(tab);
+                      const urlHost = tab.url
+                        ? parseUrlSummary(tab.url).host
+                        : '';
+                      const showFavicon =
+                        !tab.isLoading &&
+                        isSafeHttpFavicon(tab.favicon) &&
+                        !brokenFavicons.has(tab.favicon);
+
+                      return (
+                        <div
+                          key={tab.id}
+                          onClick={() => {
+                            if (!isClosing) {
+                              onSelectTab(tab.id);
+                              setAllTabsMenuOpen(false);
+                            }
+                          }}
+                          className={`group flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left transition ${
+                            isActive
+                              ? 'bg-accent-soft text-ink'
+                              : 'text-ink-secondary hover:bg-elevated hover:text-ink'
+                          }`}
+                        >
+                          <div className="flex h-3.5 w-3.5 shrink-0 items-center justify-center">
+                            {tab.isLoading ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
+                            ) : showFavicon && tab.favicon ? (
+                              <img
+                                src={tab.favicon}
+                                alt=""
+                                referrerPolicy="no-referrer"
+                                onError={() => markFaviconBroken(tab.favicon!)}
+                                className="h-3.5 w-3.5 rounded-sm object-contain"
+                              />
+                            ) : (
+                              <Globe className="h-3.5 w-3.5 text-ink-muted" />
+                            )}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate text-xs font-medium text-ink">
+                              {displayTitle}
+                            </div>
+                            {urlHost && urlHost !== displayTitle && (
+                              <div className="truncate font-mono text-[10px] text-ink-muted">
+                                {urlHost}
+                              </div>
+                            )}
+                          </div>
+                          {index < 9 && (
+                            <span className="hidden shrink-0 font-mono text-[9.5px] text-ink-subtle group-hover:hidden sm:inline">
+                              ^{index + 1}
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              requestAnimatedClose(tab.id);
+                            }}
+                            title="Fechar aba"
+                            aria-label={`Fechar aba ${displayTitle}`}
+                            className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-ink-muted transition hover:bg-err-bg hover:text-err"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
+        {/* Flexible window drag filler — shrinks to 28px when tabs grow so dragging always works */}
         <div
           onDoubleClick={onToggleMaximizeWindow}
-          className="app-drag-region h-full min-w-[12px] flex-1"
+          className="app-drag-region h-full min-w-[28px] flex-1"
         />
       </div>
 
-      {/* Column 2 (Center): Centered NavEasy Brand Menu Trigger & Popover */}
-      <div className="app-no-drag relative mx-2 flex shrink-0 items-center justify-center">
-        <button
-          type="button"
-          onClick={() => setMenuOpen(!brandMenuOpen)}
-          aria-expanded={brandMenuOpen}
-          aria-label="Menu NavEasy — Aparência, atualizações e preferências"
-          data-brand-menu-trigger="true"
-          title={
-            updateState.status === 'downloaded' ||
-            updateState.status === 'available'
-              ? `Menu NavEasy — Nova versão v${updateState.availableVersion ?? ''} disponível`
-              : updateState.status === 'downloading'
-                ? `Menu NavEasy — Baixando v${updateState.availableVersion ?? ''} (${updateState.downloadPercent ?? 0}%)`
-                : 'Menu NavEasy — Tema, atualizações e inicialização'
-          }
-          className={`relative flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-medium transition active:scale-95 ${
-            brandMenuOpen
-              ? 'border-accent-border bg-elevated text-ink ring-1 ring-accent/25'
-              : 'border-line bg-surface/80 text-ink-secondary hover:border-line-strong hover:bg-elevated hover:text-ink'
-          }`}
-        >
-          <SlidersHorizontal className="h-3 w-3 shrink-0 text-ink-muted" />
-          <span className="font-brand text-[11px] font-bold tracking-tight">
-            NavEasy
-          </span>
-          <ChevronDown
-            className={`h-3 w-3 shrink-0 text-ink-muted transition-transform duration-150 ${
-              brandMenuOpen ? 'rotate-180 text-ink' : ''
+      {/* Right Utility Cluster: NavEasy Brand Menu + Quick Theme Toggle + Window Controls */}
+      <div className="flex h-full shrink-0 items-center">
+        {/* NavEasy Brand Menu Trigger & Popover (right-aligned so it never blocks tabs) */}
+        <div className="app-no-drag relative mr-1.5 flex shrink-0 items-center">
+          <button
+            type="button"
+            onClick={() => setMenuOpen(!brandMenuOpen)}
+            aria-expanded={brandMenuOpen}
+            aria-label="Menu NavEasy — Aparência, atualizações e preferências"
+            data-brand-menu-trigger="true"
+            title={
+              updateState.status === 'downloaded' ||
+              updateState.status === 'available'
+                ? `Menu NavEasy — Nova versão v${updateState.availableVersion ?? ''} disponível`
+                : updateState.status === 'downloading'
+                  ? `Menu NavEasy — Baixando v${updateState.availableVersion ?? ''} (${updateState.downloadPercent ?? 0}%)`
+                  : 'Menu NavEasy — Tema, atualizações e inicialização'
+            }
+            className={`relative flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-medium transition active:scale-95 ${
+              brandMenuOpen
+                ? 'border-accent-border bg-elevated text-ink ring-1 ring-accent/25'
+                : 'border-line bg-surface/80 text-ink-secondary hover:border-line-strong hover:bg-elevated hover:text-ink'
             }`}
-          />
-          {(updateState.status === 'available' ||
-            updateState.status === 'downloading' ||
-            updateState.status === 'downloaded') && (
-            <span
-              data-update-dot="true"
-              className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-ok-solid ring-2 ring-canvas"
-              aria-hidden="true"
+          >
+            <SlidersHorizontal className="h-3 w-3 shrink-0 text-ink-muted" />
+            <span className="font-brand text-[11px] font-bold tracking-tight">
+              NavEasy
+            </span>
+            <ChevronDown
+              className={`h-3 w-3 shrink-0 text-ink-muted transition-transform duration-150 ${
+                brandMenuOpen ? 'rotate-180 text-ink' : ''
+              }`}
             />
-          )}
-        </button>
+            {(updateState.status === 'available' ||
+              updateState.status === 'downloading' ||
+              updateState.status === 'downloaded') && (
+              <span
+                data-update-dot="true"
+                className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-ok-solid ring-2 ring-canvas"
+                aria-hidden="true"
+              />
+            )}
+          </button>
 
-        {brandMenuOpen && (
-          <>
-            <div
-              className="fixed inset-0 z-40"
-              onClick={() => setMenuOpen(false)}
-            />
-            <div className="surface-popover absolute left-1/2 top-9 z-50 w-72 -translate-x-1/2 overflow-hidden rounded-xl border border-line-strong bg-surface">
+          {brandMenuOpen && (
+            <>
+              <div
+                className="fixed inset-0 z-40"
+                onClick={() => setMenuOpen(false)}
+              />
+              <div className="surface-popover absolute right-0 top-9 z-50 w-72 overflow-hidden rounded-xl border border-line-strong bg-surface">
               {/* Header */}
               <div className="flex items-center justify-between border-b border-line px-3.5 py-2.5">
                 <div className="flex items-center gap-2.5">
@@ -600,6 +893,33 @@ export const TabBar: React.FC<TabBarProps> = ({
                   {installedAppsCount > 0 && (
                     <span className="rounded bg-accent-soft px-1.5 py-0.5 font-mono text-[10px] font-semibold text-accent-text">
                       {installedAppsCount}
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  data-brand-menu-action="passwords"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onOpenPasswords();
+                  }}
+                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-2 text-left transition hover:bg-elevated"
+                >
+                  <div className="flex items-center gap-2">
+                    <KeyRound className="h-3.5 w-3.5 text-accent-text" />
+                    <div>
+                      <div className="text-xs font-medium text-ink">
+                        Senhas Salvas
+                      </div>
+                      <div className="text-[10px] text-ink-muted">
+                        Cofre criptografado &amp; preenchimento automático
+                      </div>
+                    </div>
+                  </div>
+                  {savedPasswordsCount > 0 && (
+                    <span className="rounded bg-accent-soft px-1.5 py-0.5 font-mono text-[10px] font-semibold text-accent-text">
+                      {savedPasswordsCount}
                     </span>
                   )}
                 </button>
@@ -768,18 +1088,10 @@ export const TabBar: React.FC<TabBarProps> = ({
                   Rever animação agora
                 </button>
               </div>
-            </div>
-          </>
-        )}
-      </div>
-
-      {/* Column 3 (Right): Right Drag Filler + Quick Theme Toggle + Window Controls */}
-      <div className="flex h-full min-w-0 items-center justify-end">
-        {/* Internal right drag filler */}
-        <div
-          onDoubleClick={onToggleMaximizeWindow}
-          className="app-drag-region h-full min-w-[20px] flex-1"
-        />
+              </div>
+            </>
+          )}
+        </div>
 
         {/* Quick 1-click Dark / Light theme toggle */}
         <button

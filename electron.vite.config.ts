@@ -36,6 +36,7 @@ export default defineConfig({
         input: {
           index: resolve(__dirname, 'src/preload/index.ts'),
           splash: resolve(__dirname, 'src/preload/splash.ts'),
+          autofill: resolve(__dirname, 'src/preload/autofill.ts'),
         },
         output: {
           format: 'cjs',
